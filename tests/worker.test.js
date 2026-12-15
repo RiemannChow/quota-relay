@@ -64,6 +64,14 @@ test('worker enforces token when configured', async () => {
   assert.equal(denied.status, 401);
   const allowed = await worker.fetch(new Request('http://localhost/v1/models?token=secret'), environment, ctx());
   assert.equal(allowed.status, 200);
+  const bearer = await worker.fetch(new Request('http://localhost/v1/models', {
+    headers: { authorization: 'Bearer secret' },
+  }), environment, ctx());
+  assert.equal(bearer.status, 200);
+  const adminHeader = await worker.fetch(new Request('http://localhost/admin/status', {
+    headers: { 'x-admin-token': 'secret' },
+  }), environment, ctx());
+  assert.equal(adminHeader.status, 200);
 });
 
 test('worker fails over and persists pool state to KV', async () => {

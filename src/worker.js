@@ -29,8 +29,11 @@ function unauthorized() {
 function authorize(request, config, url) {
   if (!config.server.token) return true;
   const header = request.headers.get('authorization') ?? '';
+  const adminToken = request.headers.get('x-admin-token') ?? '';
   const query = url.searchParams.get('token') ?? '';
-  return header === `Bearer ${config.server.token}` || query === config.server.token;
+  return header === `Bearer ${config.server.token}`
+    || adminToken === config.server.token
+    || query === config.server.token;
 }
 
 function loadConfig(env) {
