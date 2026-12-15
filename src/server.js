@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { AccountPool } from './pool.js';
 import { UpstreamError, callUpstream } from './upstream.js';
 import { redact } from './logger.js';
+import { renderDashboard } from './dashboard.js';
 
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
 const VERSION = '0.1.0';
@@ -199,14 +200,26 @@ export function createRelayServer(context) {
 
   const server = createServer(async (req, res) => {
     let pathname = '/';
+    let url = new URL('/', 'http://localhost');
     try {
-      pathname = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`).pathname;
+      url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+      pathname = url.pathname;
 
       if (pathname === '/health' && req.method === 'GET') {
         return sendJson(res, 200, { ok: true, service: 'quota-relay', version: VERSION, uptimeMs: Date.now() - metrics.started });
       }
 
-      if (!authorized(req, current)) return unauthorized(res);
+      const queryToken = url.searchParams.get('token') ?? '';
+      const queryAuthorized = Boolean(current.server.token && queryToken === current.server.token);
+      if (!queryAuthorized && !authorized(req, current)) return unauthorized(res);
+
+      if (pathname === '/dashboard' && req.method === 'GET') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        return res.end(renderDashboard({
+          token: current.server.token ? queryToken : '',
+          version: VERSION,
+        }));
+      }
 
       if (pathname === '/v1/models' && req.method === 'GET') {
         return sendJson(res, 200, router.toOpenAIModels());

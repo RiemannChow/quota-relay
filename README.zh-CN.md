@@ -121,6 +121,7 @@ print(client.chat.completions.create(
 | 方法 | 路径 | 鉴权 | 说明 |
 | --- | --- | --- | --- |
 | `GET` | `/health` | 否 | 存活探针。 |
+| `GET` | `/dashboard` | 是 | 内置网页面板（HTML）。 |
 | `GET` | `/v1/models` | 是 | OpenAI 格式模型列表。 |
 | `POST` | `/v1/chat/completions` | 是 | 聊天补全；支持 `stream: true` 与 `Idempotency-Key`。 |
 | `GET` | `/stats` | 是 | 今日账本汇总及各账号健康状态。 |
@@ -138,7 +139,13 @@ node src/cli.js status  --config config/config.json --json  # 今日用量
 node src/cli.js start   --config config/config.json   # 启动网关
 ```
 
-运行测试：`npm test`（17 个测试，无需安装依赖）。
+### 网页面板
+
+浏览器打开 `http://127.0.0.1:8787/dashboard` 即可。这是网关内置的单文件 HTML 页面，不需要构建、不加载外部脚本，展示今日统计、账号池健康（状态、成功率、延迟、冷却、剩余额度）、模型路由以及按账号/模型的用量，每 5 秒自动刷新。
+
+如果配置了 `server.token`，需要在地址后加 `?token=<你的token>`，例如 `http://127.0.0.1:8787/dashboard?token=secret`。页面会用这个 token 调用接口并打开 `/metrics` 链接；请仅在可信本地网络使用。
+
+运行测试：`npm test`（18 个测试，无需安装依赖）。
 
 ## 架构
 
@@ -154,6 +161,7 @@ src/
   metrics.js       Prometheus 计数器与仪表盘指标
   idempotency.js   TTL 缓存与并发去重
   logger.js        结构化 JSON 日志与 Key 脱敏
+  dashboard.js     内置单文件 HTML 面板
 ```
 
 ## 限制

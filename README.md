@@ -121,6 +121,7 @@ If `candidates` is omitted, all accounts listing a model of the same name become
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
 | `GET` | `/health` | no | Liveness probe. |
+| `GET` | `/dashboard` | token | Built-in web dashboard (HTML). |
 | `GET` | `/v1/models` | token | OpenAI-format model list. |
 | `POST` | `/v1/chat/completions` | token | Chat completions; supports `stream: true` and `Idempotency-Key`. |
 | `GET` | `/stats` | token | Today's ledger summary plus per-account health. |
@@ -138,7 +139,13 @@ node src/cli.js status  --config config/config.json --json  # today's usage
 node src/cli.js start   --config config/config.json   # run the gateway
 ```
 
-Run the test suite with `npm test` (17 tests, no dependencies to install).
+### Web dashboard
+
+Open `http://127.0.0.1:8787/dashboard` in a browser. It is a single self-contained HTML page served by the gateway — no build step and no external scripts. It shows today's stats, account health (status, success rate, latency, cooldown, remaining quota), model routes and per-account/model usage, refreshing every 5 seconds.
+
+If `server.token` is configured, append `?token=<your-token>` to the URL, e.g. `http://127.0.0.1:8787/dashboard?token=secret`. The page uses that token for its API calls and for the `/metrics` link. Prefer using this only on a trusted local network.
+
+Run the test suite with `npm test` (18 tests, no dependencies to install).
 
 ## Architecture
 
@@ -154,6 +161,7 @@ src/
   metrics.js      Prometheus counters and gauges
   idempotency.js  TTL cache and in-flight de-duplication
   logger.js       structured JSON logging and key redaction
+  dashboard.js    self-contained HTML dashboard
 ```
 
 ## Limitations

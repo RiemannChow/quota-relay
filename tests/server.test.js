@@ -52,7 +52,7 @@ function healthyUpstream(counter, { stream = false } = {}) {
   });
 }
 
-async function startRelay({ portA, portB, stream = false }) {
+async function startRelay({ portA, portB, stream = false, token = '' }) {
   const counter = { count: 0 };
   const upstreamA = rateLimitedUpstream();
   const upstreamB = healthyUpstream(counter, { stream });
@@ -60,7 +60,7 @@ async function startRelay({ portA, portB, stream = false }) {
   const portUpB = await listen(upstreamB);
 
   const config = {
-    server: { host: '127.0.0.1', port: 0, token: '' },
+    server: { host: '127.0.0.1', port: 0, token },
     dataDir: mkdtempSync(join(tmpdir(), 'qr-server-')),
     relay: { strategy: 'priority', cooldownMs: 1000, maxCooldownMs: 5000, maxAttempts: 2, timeoutMs: 5000 },
     accounts: [
@@ -134,6 +134,28 @@ test('idempotency keys replay the same response without a second upstream call',
     assert.equal(second.headers.get('x-relay-replay'), '1');
     assert.deepEqual(await second.json(), await first.json());
     assert.equal(relay.counter.count, 1);
+  } finally {
+    await relay.stop();
+  }
+});
+
+test('dashboard is served as HTML and honors the configured token', async () => {
+  const relay = await startRelay({ token: 'secret-token' });
+  try {
+    const denied = await fetch(`http://127.0.0.1:${relay.port}/dashboard`);
+    assert.equal(denied.status, 401);
+
+    const response = await fetch(`http://127.0.0.1:${relay.port}/dashboard?token=secret-token`);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type'), /text\/html/);
+    const html = await response.text();
+    assert.ok(html.includes('Quota Relay'));
+    assert.ok(html.includes('账号池'));
+    assert.ok(html.includes('secret-token'));
+
+    const metrics = await fetch(`http://127.0.0.1:${relay.port}/metrics?token=secret-token`);
+    assert.equal(metrics.status, 200);
+    assert.match(await metrics.text(), /quota_relay_uptime_ms/);
   } finally {
     await relay.stop();
   }
