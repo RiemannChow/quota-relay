@@ -183,6 +183,8 @@ wrangler secret put RELAY_CONFIG   # 粘贴 JSON 配置，结构与 config/examp
 wrangler deploy
 ```
 
+本仓库的线上部署地址：`https://quota-relay.riemannchowcn.workers.dev`。`/health` 公开；其他接口都需要配置里的 `server.token`（通过 `Authorization: Bearer <token>` 或 `?token=<token>` 传入）。
+
 `RELAY_CONFIG` 必须是单行 JSON 对象。`${ENV_VAR}` 展开和配置文件热更新是 Node 专属；Workers 里密钥在请求时读取。Worker 使用 `nodejs_compat` 来兼容共享模块里的少量 Node 内置 API。
 
 与 Node 网关的差异：KV 的池状态是最终一致的；账本汇总每天最多读取 1000 条；KV 写入走 `ctx.waitUntil`，不会拖慢响应。

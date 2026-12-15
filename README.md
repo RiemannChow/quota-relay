@@ -183,6 +183,8 @@ wrangler secret put RELAY_CONFIG   # paste a JSON config, same schema as config/
 wrangler deploy
 ```
 
+A live deployment of this repository is available at `https://quota-relay.riemannchowcn.workers.dev`. The health endpoint is public; all other endpoints require the configured `server.token` (sent as `Authorization: Bearer <token>` or `?token=<token>`).
+
 `RELAY_CONFIG` must be a single-line JSON object. `${ENV_VAR}` expansion and config-file hot reload are Node-only; in Workers, secrets are read at request time. The Worker uses `nodejs_compat` for the few Node built-ins in shared modules.
 
 Known differences from the Node gateway: pool state is eventually consistent across KV, the ledger summary reads at most 1000 entries per day, and `ctx.waitUntil` is used for KV writes so responses are not delayed.
