@@ -164,6 +164,29 @@ src/
   dashboard.js     内置单文件 HTML 面板
 ```
 
+## 部署到 Cloudflare Workers
+
+仓库里除了 Node 网关，还附带了一个 Workers 适配层（`src/worker.js`）。它暴露相同的 `/health`、`/v1/models`、`/v1/chat/completions`、`/stats`、`/admin/status`、`/metrics` 和 `/dashboard` 接口，只是把状态放进 KV 命名空间，而不是本地文件：
+
+- 账号健康/冷却 → `pool:*`
+- 每日用量账本 → `ledger:<日期>:*`
+- 幂等缓存 → `idem:*`（使用 KV TTL）
+
+部署步骤：
+
+```sh
+npm install -g wrangler
+wrangler login
+wrangler kv namespace create QUOTA_RELAY_KV
+# 把返回的 id 填进 wrangler.toml
+wrangler secret put RELAY_CONFIG   # 粘贴 JSON 配置，结构与 config/example.json 相同
+wrangler deploy
+```
+
+`RELAY_CONFIG` 必须是单行 JSON 对象。`${ENV_VAR}` 展开和配置文件热更新是 Node 专属；Workers 里密钥在请求时读取。Worker 使用 `nodejs_compat` 来兼容共享模块里的少量 Node 内置 API。
+
+与 Node 网关的差异：KV 的池状态是最终一致的；账本汇总每天最多读取 1000 条；KV 写入走 `ctx.waitUntil`，不会拖慢响应。
+
 ## 限制
 
 - 上游必须通过 HTTP 提供 OpenAI chat-completions 协议。

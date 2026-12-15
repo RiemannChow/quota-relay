@@ -164,6 +164,29 @@ src/
   dashboard.js    self-contained HTML dashboard
 ```
 
+## Cloudflare Workers deployment
+
+The repository includes a Workers adapter (`src/worker.js`) alongside the Node.js gateway. It exposes the same `/health`, `/v1/models`, `/v1/chat/completions`, `/stats`, `/admin/status`, `/metrics` and `/dashboard` endpoints, but stores state in a KV namespace instead of local files:
+
+- Account health/cooldowns → `pool:*` keys
+- Daily usage ledger → `ledger:<date>:*` keys
+- Idempotency cache → `idem:*` keys with KV TTL
+
+Deploy:
+
+```sh
+npm install -g wrangler
+wrangler login
+wrangler kv namespace create QUOTA_RELAY_KV
+# copy the returned id into wrangler.toml
+wrangler secret put RELAY_CONFIG   # paste a JSON config, same schema as config/example.json
+wrangler deploy
+```
+
+`RELAY_CONFIG` must be a single-line JSON object. `${ENV_VAR}` expansion and config-file hot reload are Node-only; in Workers, secrets are read at request time. The Worker uses `nodejs_compat` for the few Node built-ins in shared modules.
+
+Known differences from the Node gateway: pool state is eventually consistent across KV, the ledger summary reads at most 1000 entries per day, and `ctx.waitUntil` is used for KV writes so responses are not delayed.
+
 ## Limitations
 
 - Upstreams must speak the OpenAI chat-completions protocol over HTTP.
