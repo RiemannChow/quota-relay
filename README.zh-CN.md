@@ -4,7 +4,7 @@
 
 **把所有 API Key 收敛成一个 OpenAI 兼容端点。一个账号额度耗尽，下一个自动顶上。**
 
-Quota Relay 是一个零依赖的 Node.js 网关，灵感来自 [XDTrees/dsh-xdpool](https://github.com/XDTrees/dsh-xdpool)。它保留了那个项目的核心思路——**多账号池、429 自动切换、单一干净的接口**——并在此基础上加入了更强的健康度路由、额度感知和请求安全机制。
+Quota Relay 是一个零依赖的 Node.js 网关，用于汇聚多个 OpenAI 兼容 API Key。它对外暴露单一端点，遇到限流自动切换，并加入更强的健康度路由、额度感知和请求安全机制。
 
 > 不需要 `npm install`：只使用 Node.js 内置模块，要求 Node.js 20+。
 
@@ -17,7 +17,7 @@ Quota Relay 是一个零依赖的 Node.js 网关，灵感来自 [XDTrees/dsh-xdp
 - 用量、失败和切换记录写入本地 JSONL 账本，并实时暴露为统计接口。
 - 整个服务就是一个进程，笔记本或小服务器上都能跑。
 
-## 保留了 dsh-xdpool 的哪些能力
+## 核心能力
 
 | 能力 | 在本项目中的体现 |
 | --- | --- |
@@ -163,9 +163,3 @@ src/
 - `stream: true` 时只能在首字节之前切换；开始流式输出后，上游中断会以 SSE 错误事件的形式回报。
 - 流式响应的 token 用量不从流中解析；流式调用计入轮次，但不计入 token 统计。
 - 本项目仅供个人学习与实验使用，请遵守各供应商的服务条款。
-
-## 致谢与许可证
-
-灵感来自 [XDTrees/dsh-xdpool](https://github.com/XDTrees/dsh-xdpool)，该项目本身致谢了 [corrinehu/dsh-workbuddy-connect](https://github.com/corrinehu/dsh-workbuddy-connect)、[dingminhua/dsh-connect-workbuddy](https://github.com/dingminhua/dsh-connect-workbuddy) 和 [Sliverkiss/workbuddy2api](https://github.com/Sliverkiss/workbuddy2api)。本项目为独立实现，未复制上述项目的源代码。
-
-[MIT](./LICENSE)

@@ -4,7 +4,7 @@
 
 **One OpenAI-compatible endpoint for all your API keys. When one account runs dry, the next one takes over — automatically.**
 
-Quota Relay is a small, dependency-free Node.js gateway inspired by [XDTrees/dsh-xdpool](https://github.com/XDTrees/dsh-xdpool). It keeps that project's core idea — **pool many accounts, fail over on 429, and expose a single clean interface** — while adding stronger health routing, quota awareness, and request safety.
+Quota Relay is a small, dependency-free Node.js gateway for pooling OpenAI-compatible API keys. It exposes one endpoint, fails over on rate limits, and adds stronger health routing, quota awareness, and request safety.
 
 > No `npm install` needed: the service uses only Node.js built-ins. Node.js 20+ is required.
 
@@ -17,7 +17,7 @@ Most "free quota" accounts have one thing in common: they run out. Quota Relay s
 - Usage, failures, and rescues are recorded to a local JSONL ledger and exposed as live stats.
 - The whole thing is a single process you can run on a laptop or a small server.
 
-## What is kept from dsh-xdpool
+## Core capabilities
 
 | Capability | How it appears here |
 | --- | --- |
@@ -163,9 +163,3 @@ src/
 - With `stream: true`, failover is only possible before the first byte. After streaming starts, an upstream interruption is reported as an SSE error event.
 - Token usage for streaming responses is not parsed from the stream; streaming calls are counted as turns but contribute zero tokens to the ledger.
 - This project is for personal use and experimentation. You are responsible for complying with each provider's terms of service.
-
-## Credits and license
-
-Inspired by [XDTrees/dsh-xdpool](https://github.com/XDTrees/dsh-xdpool), which itself acknowledges [corrinehu/dsh-workbuddy-connect](https://github.com/corrinehu/dsh-workbuddy-connect), [dingminhua/dsh-connect-workbuddy](https://github.com/dingminhua/dsh-connect-workbuddy) and [Sliverkiss/workbuddy2api](https://github.com/Sliverkiss/workbuddy2api). This is an independent implementation — no source code was copied from those projects.
-
-[MIT](./LICENSE)
