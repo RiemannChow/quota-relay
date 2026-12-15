@@ -84,6 +84,19 @@ export default {
       if (url.pathname === '/health' && request.method === 'GET') {
         return json({ ok: true, service: 'quota-relay', version: VERSION, runtime: 'cloudflare-workers' });
       }
+      if (url.pathname === '/' && request.method === 'GET') {
+        const html = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>Quota Relay</title>
+<style>body{font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;max-width:720px;margin:60px auto;padding:0 20px;color:#222}
+code{background:#f4f4f4;padding:2px 6px;border-radius:4px}h1{margin-bottom:8px}li{margin:6px 0}</style></head><body>
+<h1>Quota Relay</h1><p>OpenAI-compatible multi-account gateway · Cloudflare Workers · ${VERSION}</p>
+<p>This endpoint is protected by <code>server.token</code>. Add it as <code>Authorization: Bearer &lt;token&gt;</code> or <code>?token=&lt;token&gt;</code>.</p>
+<ul><li><a href="/health">/health</a> — public liveness probe</li>
+<li><code>/dashboard?token=&lt;token&gt;</code> — web dashboard</li>
+<li><code>/v1/models</code>, <code>/v1/chat/completions</code> — OpenAI-compatible API</li>
+<li><code>/stats</code>, <code>/admin/status</code>, <code>/metrics</code> — operations endpoints</li></ul>
+</body></html>`;
+        return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+      }
       if (!authorize(request, config, url)) return unauthorized();
 
       if (url.pathname === '/dashboard' && request.method === 'GET') {
