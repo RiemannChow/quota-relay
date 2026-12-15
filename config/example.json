@@ -1,0 +1,59 @@
+{
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8787,
+    "token": "${QUOTA_RELAY_TOKEN}"
+  },
+  "dataDir": "./data",
+  "relay": {
+    "strategy": "adaptive",
+    "cooldownMs": 60000,
+    "maxCooldownMs": 600000,
+    "maxAttempts": 3,
+    "timeoutMs": 120000,
+    "reserveRatio": 0.02
+  },
+  "accounts": [
+    {
+      "id": "primary",
+      "name": "Primary key",
+      "baseUrl": "https://api.openai.com/v1",
+      "apiKey": "${OPENAI_API_KEY}",
+      "models": ["gpt-4o-mini", "gpt-4o"],
+      "priority": 100,
+      "weight": 1,
+      "costMultiplier": 1.0,
+      "limits": { "rpm": 60, "tpm": 90000 },
+      "reserve": 0
+    },
+    {
+      "id": "backup",
+      "name": "Backup key",
+      "baseUrl": "https://api.deepseek.com/v1",
+      "apiKey": "${DEEPSEEK_API_KEY}",
+      "models": ["deepseek-chat"],
+      "priority": 50,
+      "weight": 1,
+      "costMultiplier": 0.3,
+      "limits": { "rpm": 30, "tpm": 60000 }
+    }
+  ],
+  "models": [
+    {
+      "name": "auto",
+      "strategy": "adaptive",
+      "candidates": [
+        { "accountId": "primary", "model": "gpt-4o-mini" },
+        { "accountId": "backup", "model": "deepseek-chat" }
+      ]
+    },
+    {
+      "name": "cheap",
+      "strategy": "cheapest",
+      "candidates": [
+        { "accountId": "primary", "model": "gpt-4o-mini" },
+        { "accountId": "backup", "model": "deepseek-chat" }
+      ]
+    }
+  ]
+}
