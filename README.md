@@ -154,7 +154,10 @@ Run the test suite with `npm test` (no dependencies to install).
 src/
   cli.js          CLI entry point and process lifecycle
   config.js       loading, env expansion, validation, model routes, hot reload
-  server.js       HTTP gateway, failover loop, idempotency, endpoints
+  server.js       Node HTTP transport and administrative endpoints
+  worker.js       Workers transport and Durable Object entry point
+  relay-engine.js shared chat validation, retries, streaming and accounting
+  model-routes.js model discovery and alias expansion
   pool.js         account states, circuit breaker, EWMA scoring, selection strategies
   router.js       logical models to upstream candidate resolution
   upstream.js     OpenAI-compatible calls, error classification, first-chunk buffering

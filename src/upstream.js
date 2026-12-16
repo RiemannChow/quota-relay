@@ -79,26 +79,5 @@ export async function callUpstream({ account, payload, timeoutMs = 120_000, stre
     throw new UpstreamError('server', 'Upstream stream closed before the first byte', { status: response.status });
   }
 
-  const body = new ReadableStream({
-    start(controller) {
-      controller.enqueue(first.value);
-      (async () => {
-        try {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            controller.enqueue(value);
-          }
-          controller.close();
-        } catch (error) {
-          controller.error(error);
-        }
-      })();
-    },
-    cancel() {
-      reader.cancel().catch(() => {});
-    },
-  });
-
-  return { status: response.status, headers: response.headers, stream: body };
+  return { status: response.status, headers: response.headers, reader, firstChunk: first.value };
 }

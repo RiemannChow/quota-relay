@@ -74,6 +74,18 @@ export function validateConfig(config) {
   return errors;
 }
 
+export function applyRelayDefaults(config) {
+  config.relay = {
+    strategy: 'adaptive',
+    cooldownMs: 60_000,
+    maxCooldownMs: 600_000,
+    maxAttempts: 3,
+    timeoutMs: 120_000,
+    reserveRatio: 0.02,
+    ...config.relay,
+  };
+}
+
 export function loadConfig(path, env = process.env) {
   const file = resolve(path);
   const raw = JSON.parse(readFileSync(file, 'utf8'));
@@ -90,15 +102,7 @@ export function loadConfig(path, env = process.env) {
   if (env.QUOTA_RELAY_PORT) config.server.port = Number(env.QUOTA_RELAY_PORT);
   if (env.QUOTA_RELAY_TOKEN) config.server.token = env.QUOTA_RELAY_TOKEN;
 
-  config.relay = {
-    strategy: 'adaptive',
-    cooldownMs: 60_000,
-    maxCooldownMs: 600_000,
-    maxAttempts: 3,
-    timeoutMs: 120_000,
-    reserveRatio: 0.02,
-    ...config.relay,
-  };
+  applyRelayDefaults(config);
   config.accounts = config.accounts ?? [];
   config.models = config.models ?? [];
   config.dataDir = resolve(config.dataDir ?? './data');
@@ -108,29 +112,7 @@ export function loadConfig(path, env = process.env) {
   return config;
 }
 
-export function buildModelRoutes(config) {
-  const routes = new Map();
-  const add = (name, strategy, candidates) => {
-    if (!routes.has(name)) routes.set(name, { name, strategy: strategy ?? null, candidates: [] });
-    const route = routes.get(name);
-    if (strategy) route.strategy = strategy;
-    for (const candidate of candidates) {
-      const exists = route.candidates.some(
-        (item) => item.accountId === candidate.accountId && item.model === candidate.model
-      );
-      if (!exists) route.candidates.push({ ...candidate });
-    }
-  };
-
-  for (const account of config.accounts) {
-    for (const model of account.models ?? []) add(model, null, [{ accountId: account.id, model }]);
-  }
-  for (const model of config.models ?? []) {
-    const autoCandidates = routes.get(model.name)?.candidates ?? [];
-    add(model.name, model.strategy, model.candidates?.length ? model.candidates : autoCandidates);
-  }
-  return routes;
-}
+export { buildModelRoutes } from './model-routes.js';
 
 export function watchConfig(path, onChange, onError) {
   let timer;

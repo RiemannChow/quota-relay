@@ -1,4 +1,4 @@
-import { buildModelRoutes } from './config.js';
+import { buildModelRoutes } from './model-routes.js';
 
 export class Router {
   constructor(config, pool) {
