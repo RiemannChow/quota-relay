@@ -98,7 +98,8 @@ print(client.chat.completions.create(
 | `priority` | `priority` 与 `adaptive` 策略的权重加成，越大越优先。 |
 | `costMultiplier` | 相对成本，`cheapest` 策略优先选小的。 |
 | `limits.rpm` / `limits.tpm` | 本地固定窗口的每分钟请求 / token 预算。 |
-| `reserve` | 保留的最低剩余额度；低于该值时账号不再接流量。 |
+| `reserve` | 扣除预估输入后保留的 Token 数，另加 `reserveRatio × limits.tpm`。 |
+| `reserveRequests` | 保留的请求次数，默认 0。两种上游额度按各自的 reset 响应头过期，缺失或格式错误时默认 60 秒。 |
 | `headers` | 附加的上游请求头（例如供应商自定义的路由提示）。 |
 
 ### 模型别名

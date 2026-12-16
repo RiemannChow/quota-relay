@@ -98,7 +98,8 @@ Strings of the form `${ENV_VAR}` are expanded from the environment. Environment 
 | `priority` | Weight bonus for `priority` and `adaptive` routing (higher wins). |
 | `costMultiplier` | Relative cost; lower is preferred by `cheapest`. |
 | `limits.rpm` / `limits.tpm` | Local fixed-window request/token budget per minute. |
-| `reserve` | Minimum remaining quota to keep; an account below it stops receiving traffic. |
+| `reserve` | Tokens to retain after the estimated input, plus `reserveRatio × limits.tpm`. |
+| `reserveRequests` | Remaining requests to retain (default 0). Each upstream quota expires at its matching reset header, or after 60 seconds if missing or invalid. |
 | `headers` | Extra headers to send upstream (e.g. a vendor-specific routing hint). |
 
 ### Model aliases

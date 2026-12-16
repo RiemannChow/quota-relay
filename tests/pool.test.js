@@ -70,3 +70,36 @@ test('adaptive scoring favours the healthier and faster account', () => {
   }
   assert.ok(aWins > 150, `expected a to win most selections, got ${aWins}/200`);
 });
+
+test('request quota and token reserves use separate units and expire independently', () => {
+  const account = { id: 'a', limits: { rpm: 60, tpm: 90000 }, reserve: 50 };
+  const pool = new AccountPool([account], { reserveRatio: 0.02 });
+  const pick = (now) => pool.select(candidates(), 'priority', { tokens: 10, now })?.accountId;
+  const now = Date.now();
+  pool.noteHeaders('a', new Headers({
+    'x-ratelimit-remaining-requests': '59',
+    'x-ratelimit-remaining-tokens': '89000',
+  }), now);
+  assert.equal(pick(now), 'a');
+  pool.noteHeaders('a', new Headers({
+    'x-ratelimit-remaining-requests': '0',
+    'x-ratelimit-reset-requests': '500ms',
+    'x-ratelimit-remaining-tokens': '1859',
+    'x-ratelimit-reset-tokens': '1m2s',
+  }), now);
+  assert.equal(pick(now + 499), undefined);
+  assert.equal(pick(now + 500), undefined);
+  assert.equal(pool.get('a').remainingRequests, null);
+  assert.equal(pick(now + 62000), 'a');
+});
+
+test('missing or invalid reset headers cannot permanently exclude accounts', () => {
+  const pool = new AccountPool([{ id: 'a', reserveRequests: 1 }]);
+  const now = Date.now();
+  pool.noteHeaders('a', { 'ratelimit-remaining-requests': '1', 'ratelimit-reset-requests': 'invalid' }, now);
+  assert.equal(pool.select(candidates(), 'priority', { now }), null);
+  assert.equal(pool.select(candidates(), 'priority', { now: now + 60000 }).accountId, 'a');
+  pool.recordResult('a', { ok: true, remainingTokens: 0 });
+  assert.equal(pool.select(candidates(), 'priority'), null);
+  assert.equal(pool.select(candidates(), 'priority', { now: now + 120000 }).accountId, 'a');
+});

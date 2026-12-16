@@ -1,5 +1,22 @@
 const WINDOW_MS = 60_000;
 
+// Providers send durations such as 1m2.5s, seconds, or an epoch timestamp.
+function resetTime(value, now) {
+  const raw = String(value ?? '').trim();
+  if (/^\d+(?:\.\d+)?$/.test(raw)) {
+    const n = Number(raw);
+    const at = n >= 1e12 ? n : n >= 1e9 ? n * 1000 : now + n * 1000;
+    if (Number.isFinite(at)) return at;
+  }
+  if (/^(?:\d+(?:\.\d+)?(?:ms|s|m|h|d))+$/.test(raw)) {
+    const units = { ms: 1, s: 1000, m: 60000, h: 3600000, d: 86400000 };
+    let duration = 0;
+    for (const [, n, unit] of raw.matchAll(/(\d+(?:\.\d+)?)(ms|s|m|h|d)/g)) duration += Number(n) * units[unit];
+    if (Number.isFinite(duration)) return now + duration;
+  }
+  return now + WINDOW_MS;
+}
+
 function newState(account) {
   return {
     id: account.id,
@@ -14,6 +31,8 @@ function newState(account) {
     halfOpen: false,
     remainingRequests: null,
     remainingTokens: null,
+    requestsResetAt: 0,
+    tokensResetAt: 0,
     lastError: null,
     windowStart: Date.now(),
     usedRequests: 0,
@@ -68,14 +87,17 @@ export class AccountPool {
     return Math.min(this.options.maxCooldownMs, Math.round(base * multiplier * backoff));
   }
 
-  noteHeaders(id, headers) {
+  noteHeaders(id, headers, now = Date.now()) {
     const state = this.states.get(id);
     if (!state) return;
     const get = (name) => headers?.get?.(name) ?? headers?.[name];
-    const requests = get('x-ratelimit-remaining-requests') ?? get('ratelimit-remaining-requests');
-    const tokens = get('x-ratelimit-remaining-tokens') ?? get('ratelimit-remaining-tokens');
-    if (requests !== undefined && Number.isFinite(Number(requests))) state.remainingRequests = Number(requests);
-    if (tokens !== undefined && Number.isFinite(Number(tokens))) state.remainingTokens = Number(tokens);
+    const read = (name) => get('x-ratelimit-' + name) ?? get('ratelimit-' + name);
+    for (const [unit, field] of [['requests', 'remainingRequests'], ['tokens', 'remainingTokens']]) {
+      const value = read('remaining-' + unit);
+      if (value == null || value === '' || !Number.isFinite(Number(value))) continue;
+      state[field] = Number(value);
+      state[unit + 'ResetAt'] = resetTime(read('reset-' + unit), now);
+    }
   }
 
   recordResult(id, result = {}) {
@@ -86,9 +108,11 @@ export class AccountPool {
 
     if (result.remainingRequests !== undefined && result.remainingRequests !== null) {
       state.remainingRequests = Number(result.remainingRequests);
+      state.requestsResetAt = Date.now() + WINDOW_MS;
     }
     if (result.remainingTokens !== undefined && result.remainingTokens !== null) {
       state.remainingTokens = Number(result.remainingTokens);
+      state.tokensResetAt = Date.now() + WINDOW_MS;
     }
 
     const alpha = this.options.ewmaAlpha;
@@ -123,6 +147,8 @@ export class AccountPool {
       state.status = 'half-open';
       state.halfOpen = true;
     }
+    if (now >= state.requestsResetAt) state.remainingRequests = null;
+    if (now >= state.tokensResetAt) state.remainingTokens = null;
     if (now - state.windowStart >= WINDOW_MS) {
       state.windowStart = now;
       state.usedRequests = 0;
@@ -141,9 +167,9 @@ export class AccountPool {
     if (limits.tpm && state.usedTokens + tokens > limits.tpm) return false;
 
     const ratioReserve = (limits.tpm ?? 0) * this.options.reserveRatio;
-    const reserve = Math.max(state.config.reserve ?? 0, ratioReserve);
-    if (state.remainingRequests !== null && state.remainingRequests <= reserve) return false;
-    if (state.remainingTokens !== null && state.remainingTokens <= Math.max(reserve, tokens)) return false;
+    const reserve = (state.config.reserve ?? 0) + ratioReserve;
+    if (state.remainingRequests !== null && state.remainingRequests < 1 + (state.config.reserveRequests ?? 0)) return false;
+    if (state.remainingTokens !== null && state.remainingTokens < Math.max(1, tokens) + reserve) return false;
     return true;
   }
 
