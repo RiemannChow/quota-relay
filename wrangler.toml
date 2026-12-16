@@ -1,5 +1,5 @@
 name = "quota-relay"
-main = "src/worker.js"
+main = "src/cloudflare.js"
 compatibility_date = "2026-12-15"
 compatibility_flags = ["nodejs_compat"]
 

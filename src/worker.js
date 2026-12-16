@@ -1,4 +1,4 @@
-import { validateConfig, applyRelayDefaults } from './config.js';
+import { validateConfig, applyRelayDefaults } from './config-schema.js';
 import { Router } from './router.js';
 import { relayChat, relayHeaders } from './relay-engine.js';
 import { IdempotencyStore } from './idempotency.js';
@@ -69,7 +69,7 @@ export default {
   },
 };
 
-export class RelayGateway {
+export class GatewayHandler {
   constructor(ctx, env) {
     this.ctx = ctx;
     this.state = new WorkerState(env.QUOTA_RELAY_KV, ctx.storage.kv);

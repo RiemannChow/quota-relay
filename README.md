@@ -155,7 +155,9 @@ src/
   cli.js          CLI entry point and process lifecycle
   config.js       loading, env expansion, validation, model routes, hot reload
   server.js       Node HTTP transport and administrative endpoints
-  worker.js       Workers transport and Durable Object entry point
+  cloudflare.js   Durable Object entry point
+  worker.js       Workers HTTP transport
+  config-schema.js shared defaults and validation
   relay-engine.js shared chat validation, retries, streaming and accounting
   model-routes.js model discovery and alias expansion
   pool.js         account states, circuit breaker, EWMA scoring, selection strategies

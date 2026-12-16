@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import worker, { RelayGateway } from '../src/worker.js';
+import worker, { GatewayHandler } from '../src/worker.js';
 
 function mockKV() {
   const map = new Map();
@@ -37,7 +37,7 @@ function env(config, kv = mockKV()) {
     RELAY_GATEWAY: {
       getByName(name) {
         assert.equal(name, 'default');
-        gateway ??= new RelayGateway({ ...ctx(), storage, blockConcurrencyWhile: (fn) => fn() }, environment);
+        gateway ??= new GatewayHandler({ ...ctx(), storage, blockConcurrencyWhile: (fn) => fn() }, environment);
         return gateway;
       },
     },
