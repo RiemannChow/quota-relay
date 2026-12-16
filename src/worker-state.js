@@ -42,6 +42,8 @@ export class WorkerState {
         successRate: state.successRate ?? 1,
         remainingRequests: state.remainingRequests ?? null,
         remainingTokens: state.remainingTokens ?? null,
+        requestsResetAt: state.requestsResetAt ?? 0,
+        tokensResetAt: state.tokensResetAt ?? 0,
         lastError: state.lastError ?? null,
       });
       if (current.status === 'cooling' && Date.now() >= current.cooldownUntil) {
@@ -69,6 +71,8 @@ export class WorkerState {
             successRate: state.successRate,
             remainingRequests: state.remainingRequests,
             remainingTokens: state.remainingTokens,
+            requestsResetAt: this.pool.get(state.id).requestsResetAt,
+            tokensResetAt: this.pool.get(state.id).tokensResetAt,
             lastError: state.lastError,
           })
         )

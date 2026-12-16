@@ -33,6 +33,11 @@ export function validateConfig(config) {
       }
       if (typeof account.apiKey !== 'string' || !account.apiKey) errors.push(`${where}.apiKey is required`);
       if (account.models !== undefined && !Array.isArray(account.models)) errors.push(`${where}.models must be an array`);
+      for (const key of ['reserve', 'reserveRequests']) {
+        if (account[key] !== undefined && (!Number.isSafeInteger(account[key]) || account[key] < 0)) {
+          errors.push(`${where}.${key} must be a non-negative integer`);
+        }
+      }
       for (const key of ['priority', 'costMultiplier', 'weight']) {
         if (account[key] !== undefined && !Number.isFinite(account[key])) errors.push(`${where}.${key} must be a number`);
       }
