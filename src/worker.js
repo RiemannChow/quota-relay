@@ -74,6 +74,7 @@ export class GatewayHandler {
     this.ctx = ctx;
     this.state = new WorkerState(env.QUOTA_RELAY_KV, ctx.storage.kv);
     this.config = loadConfig(env);
+    this.metrics = new Metrics(ctx.storage.kv.get('metrics:v1'));
     this.idem = new IdempotencyStore(300_000, {
       get: (key) => this.state.getIdempotent(key),
       set: (key, value, ttl) => ctx.waitUntil(this.state.setIdempotent(key, value, ttl)),
@@ -85,10 +86,9 @@ export class GatewayHandler {
   }
 
   async fetch(request) {
-    const { ctx, state, config, idem } = this;
+    const { ctx, state, config, idem, metrics } = this;
     const url = new URL(request.url);
     try {
-      const metrics = new Metrics();
       const router = await this.ready;
       const pool = router.pool;
 
@@ -124,8 +124,9 @@ code{background:#f4f4f4;padding:2px 6px;border-radius:4px}h1{margin-bottom:8px}l
         const payload = await readJson(request);
         const result = await relayChat({
           config, router, pool, metrics, idem,
-          ledger: { record: (entry) => ctx.waitUntil(state.recordLedger(entry)) },
+          ledger: { record: (entry) => state.recordLedger(entry, ctx) },
           persistState: () => state.persistState(),
+          persistMetrics: () => ctx.storage.kv.put('metrics:v1', metrics.counters()),
         }, payload, request.headers.get('idempotency-key'));
         const headers = relayHeaders(result);
         if (!result.stream) return json(result.body, result.status, headers);
@@ -144,6 +145,7 @@ code{background:#f4f4f4;padding:2px 6px;border-radius:4px}h1{margin-bottom:8px}l
           service: 'quota-relay',
           version: VERSION,
           runtime: 'cloudflare-workers',
+          uptimeMs: Date.now() - metrics.started,
           health: pool.snapshot(),
           models: router.list().map((route) => ({ name: route.name, strategy: route.strategy, candidates: route.candidates.length })),
           accounts: config.accounts.map((account) => ({

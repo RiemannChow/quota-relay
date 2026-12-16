@@ -100,6 +100,7 @@ print(client.chat.completions.create(
 | `limits.rpm` / `limits.tpm` | 本地固定窗口的每分钟请求 / token 预算。 |
 | `reserve` | 扣除预估输入后保留的 Token 数，另加 `reserveRatio × limits.tpm`。 |
 | `reserveRequests` | 保留的请求次数，默认 0。两种上游额度按各自的 reset 响应头过期，缺失或格式错误时默认 60 秒。 |
+| `streamUsage` | 默认开启流式用量请求。设为 false 后按客户端原始设置转发。 |
 | `headers` | 附加的上游请求头（例如供应商自定义的路由提示）。 |
 
 ### 模型别名
@@ -191,14 +192,14 @@ wrangler deploy
 
 本仓库的线上部署地址：`https://quota-relay.riemannchowcn.workers.dev`。`/health` 公开；其他接口都需要配置里的 `server.token`（通过 `Authorization: Bearer <token>` 或 `?token=<token>` 传入）。
 
-`RELAY_CONFIG` 必须是单行 JSON 对象。`${ENV_VAR}` 展开和配置文件热更新是 Node 专属；Workers 里密钥在请求时读取。Worker 使用 `nodejs_compat` 来兼容共享模块里的少量 Node 内置 API。
+`RELAY_CONFIG` 必须是单行 JSON 对象。`${ENV_VAR}` 展开和配置文件热更新是 Node 专属；Workers 在 Durable Object 初始化时读取密钥。
 
-与 Node 网关的差异：账本汇总每天最多读取 1000 条；KV 写入走 `ctx.waitUntil`，不会拖慢响应。
+Durable Object 持久化 Prometheus 计数器和 UTC 当日汇总。初次读取时分页导入当天的 KV 记录，每批最多 100 条。之后每次调用增量更新汇总，用 `ctx.waitUntil` 将明细归档到 KV。Node 端按顺序异步追加 JSONL，写入完成后结束响应。
 
 ## 限制
 
 - 上游必须通过 HTTP 提供 OpenAI chat-completions 协议。
 - 无法做到端到端的计费去重：幂等只保护**经过本网关的重试**，不保护忽略原始响应后由客户端自行产生的重复请求。
 - `stream: true` 时只能在首字节之前切换；开始流式输出后，上游中断会以 SSE 错误事件的形式回报。
-- 流式响应的 token 用量不从流中解析；流式调用计入轮次，但不计入 token 统计。
+- 流式请求默认添加 `stream_options.include_usage`，客户端显式关闭时保留原设置。只统计上游 SSE 返回的用量，未返回时记为 0。上游不支持该参数时，可为该账号配置 `streamUsage: false`。
 - 本项目仅供个人学习与实验使用，请遵守各供应商的服务条款。

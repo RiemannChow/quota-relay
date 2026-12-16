@@ -5,12 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Ledger } from '../src/ledger.js';
 
-test('ledger aggregates entries and rebuilds state from disk', () => {
+test('ledger aggregates entries and rebuilds state from disk', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'qr-ledger-'));
   const ledger = new Ledger(dir);
-  ledger.record({ account: 'a', model: 'm', success: true, latencyMs: 100, promptTokens: 10, completionTokens: 5 });
-  ledger.record({ account: 'a', model: 'm', success: false, latencyMs: 30, error: 'rate_limit', rescued: true });
-  ledger.record({ account: 'b', model: 'm', success: true, latencyMs: 70 });
+  await ledger.record({ account: 'a', model: 'm', success: true, latencyMs: 100, promptTokens: 10, completionTokens: 5 });
+  await ledger.record({ account: 'a', model: 'm', success: false, latencyMs: 30, error: 'rate_limit', rescued: true });
+  await ledger.record({ account: 'b', model: 'm', success: true, latencyMs: 70 });
 
   const summary = ledger.summary();
   assert.equal(summary.calls, 3);
@@ -25,4 +25,17 @@ test('ledger aggregates entries and rebuilds state from disk', () => {
 
   const restored = new Ledger(dir).summary();
   assert.deepEqual(restored, summary);
+});
+
+test('concurrent async appends retain order and survive a restart', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qr-ledger-'));
+  const ledger = new Ledger(dir);
+  const entries = Array.from({ length: 150 }, (_, i) => ({
+    account: 'a', model: 'm', success: true, promptTokens: i,
+  }));
+  await Promise.all(entries.map(entry => ledger.record(entry)));
+  const { readFile } = await import('node:fs/promises');
+  const raw = await readFile(join(dir, ledger.today + '.jsonl'), 'utf8');
+  assert.deepEqual(raw.trim().split('\n').map(line => JSON.parse(line).promptTokens), entries.map(e => e.promptTokens));
+  assert.deepEqual(new Ledger(dir).summary(), ledger.summary());
 });

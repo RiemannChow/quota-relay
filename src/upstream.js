@@ -37,6 +37,10 @@ export async function callUpstream({ account, payload, timeoutMs = 120_000, stre
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new DOMException('Upstream timeout', 'TimeoutError')), timeoutMs);
 
+  if (stream && account.streamUsage !== false && payload.stream_options?.include_usage == null) {
+    payload = { ...payload, stream_options: { ...payload.stream_options, include_usage: true } };
+  }
+
   let response;
   try {
     response = await fetchImpl(url, {

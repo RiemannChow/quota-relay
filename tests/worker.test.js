@@ -7,6 +7,10 @@ function mockKV() {
   return {
     map,
     async get(key, type) {
+      if (Array.isArray(key)) {
+        assert.ok(key.length <= 100);
+        return new Map(key.map(id => [id, JSON.parse(map.get(id) ?? 'null')]));
+      }
       const value = map.get(key);
       if (value === undefined) return null;
       return type === 'json' ? JSON.parse(value) : value;
@@ -14,11 +18,13 @@ function mockKV() {
     async put(key, value) {
       map.set(key, value);
     },
-    async list({ prefix } = {}) {
+    async list({ prefix, cursor } = {}) {
+      const start = Number(cursor ?? 0);
+      const names = [...map.keys()].filter(key => !prefix || key.startsWith(prefix));
       return {
-        keys: [...map.keys()]
-          .filter((key) => !prefix || key.startsWith(prefix))
-          .map((name) => ({ name })),
+        keys: names.slice(start, start + 1000).map(name => ({ name })),
+        list_complete: start + 1000 >= names.length,
+        cursor: String(start + 1000),
       };
     },
   };
@@ -221,4 +227,78 @@ test('an interrupted stream reports an SSE error once and never tries a second p
   const { ledger } = await (await worker.fetch(new Request('http://localhost/stats'), environment)).json();
   assert.equal(ledger.failures, 1);
   assert.equal(ledger.turns, 0);
+});
+
+async function stats(environment) {
+  return (await (await worker.fetch(new Request('http://localhost/stats'), environment)).json()).ledger;
+}
+
+test('daily rollup imports all KV pages once, then persists new attempts', async (t) => {
+  const kv = mockKV();
+  const date = new Date().toISOString().slice(0, 10);
+  for (let i = 0; i < 1107; i++) {
+    await kv.put(`ledger:${date}:${i}`, JSON.stringify({
+      account: 'a', model: 'm', success: i !== 0, promptTokens: 2, completionTokens: 3,
+    }));
+  }
+  const list = t.mock.method(kv, 'list');
+  const environment = env(config(), kv);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ usage: { prompt_tokens: 7 } }));
+  await Promise.all([chat(environment), chat(environment)]);
+  environment.restart();
+  const summary = await stats(environment);
+  assert.equal(summary.calls, 1109);
+  assert.equal(summary.turns, 1108);
+  assert.deepEqual(summary.tokens, { prompt: 2228, completion: 3321 });
+  assert.equal(summary.accounts.a.calls, 1109);
+  assert.equal(list.mock.callCount(), 2);
+});
+
+test('SSE usage, failover and replay counters survive a separate metrics request and restart', async (t) => {
+  const environment = env(config());
+  const raw = 'data: {"text":"你好"}\r\n\r\ndata: {"usage":{"prompt_tokens":4,"completion_tokens":9}}\r\n\r\ndata: [DONE]\n\n';
+  const bytes = new TextEncoder().encode(raw);
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (url.includes('a.test')) return new Response('', { status: 429 });
+    if (!JSON.parse(init.body).stream) return Response.json({ id: 'ok' });
+    assert.equal(JSON.parse(init.body).stream_options.include_usage, true);
+    return new Response(new ReadableStream({
+      start(c) {
+        for (const byte of bytes) c.enqueue(Uint8Array.of(byte));
+        c.close();
+      },
+    }), { headers: { 'content-type': 'text/event-stream' } });
+  });
+  assert.equal(await (await chat(environment, { stream: true })).text(), raw);
+  for (let i = 0; i < 2; i++) {
+    await worker.fetch(new Request('http://localhost/v1/chat/completions', {
+      method: 'POST', headers: { 'Idempotency-Key': 'metrics' }, body: JSON.stringify({ model: 'auto' }),
+    }), environment);
+  }
+  environment.restart();
+  const summary = await stats(environment);
+  assert.deepEqual(summary.tokens, { prompt: 4, completion: 9 });
+  assert.equal(summary.calls, 3);
+  const metrics = await (await worker.fetch(new Request('http://localhost/metrics'), environment)).text();
+  assert.match(metrics, /quota_relay_tokens_total\{kind="prompt"\} 4/);
+  assert.match(metrics, /quota_relay_tokens_total\{kind="completion"\} 9/);
+  assert.match(metrics, /quota_relay_failover_total 1/);
+  assert.match(metrics, /quota_relay_latency_ms_count 3/);
+  assert.match(metrics, /quota_relay_idempotent_replays_total 1/);
+});
+
+test('stream usage opt-outs are respected and absent usage is never estimated in the ledger', async (t) => {
+  const cfg = config();
+  cfg.accounts[0].streamUsage = false;
+  const environment = env(cfg);
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (_, init) => {
+    requests.push(JSON.parse(init.body));
+    return new Response('data: [DONE]\n\n');
+  });
+  await (await chat(environment, { stream: true })).text();
+  await (await chat(env(config()), { stream: true, stream_options: { include_usage: false } })).text();
+  assert.equal(requests[0].stream_options, undefined);
+  assert.equal(requests[1].stream_options.include_usage, false);
+  assert.deepEqual((await stats(environment)).tokens, { prompt: 0, completion: 0 });
 });

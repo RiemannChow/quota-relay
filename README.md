@@ -100,6 +100,7 @@ Strings of the form `${ENV_VAR}` are expanded from the environment. Environment 
 | `limits.rpm` / `limits.tpm` | Local fixed-window request/token budget per minute. |
 | `reserve` | Tokens to retain after the estimated input, plus `reserveRatio × limits.tpm`. |
 | `reserveRequests` | Remaining requests to retain (default 0). Each upstream quota expires at its matching reset header, or after 60 seconds if missing or invalid. |
+| `streamUsage` | Automatically request streaming usage (default true). Set false to pass the original request through unchanged. |
 | `headers` | Extra headers to send upstream (e.g. a vendor-specific routing hint). |
 
 ### Model aliases
@@ -191,14 +192,14 @@ wrangler deploy
 
 A live deployment of this repository is available at `https://quota-relay.riemannchowcn.workers.dev`. The health endpoint is public; all other endpoints require the configured `server.token` (sent as `Authorization: Bearer <token>` or `?token=<token>`).
 
-`RELAY_CONFIG` must be a single-line JSON object. `${ENV_VAR}` expansion and config-file hot reload are Node-only; in Workers, secrets are read at request time. The Worker uses `nodejs_compat` for the few Node built-ins in shared modules.
+`RELAY_CONFIG` must be a single-line JSON object. `${ENV_VAR}` expansion and config-file hot reload are Node-only; Workers loads the secret when the Durable Object starts.
 
-Known differences from the Node gateway: the ledger summary reads at most 1000 entries per day, and `ctx.waitUntil` is used for KV writes so responses are not delayed.
+The Durable Object persists Prometheus counters and the daily UTC summary. On first access it imports all KV pages for the day in batches of up to 100 entries. Later requests update the summary incrementally and archive individual entries in KV via `ctx.waitUntil`. Node serializes asynchronous JSONL appends and awaits each write before finishing the response.
 
 ## Limitations
 
 - Upstreams must speak the OpenAI chat-completions protocol over HTTP.
 - Full end-to-end billing deduplication is not possible: idempotency protects **retries through this relay**, not duplicate requests created by a client that ignores the original response.
 - With `stream: true`, failover is only possible before the first byte. After streaming starts, an upstream interruption is reported as an SSE error event.
-- Token usage for streaming responses is not parsed from the stream; streaming calls are counted as turns but contribute zero tokens to the ledger.
+- The relay requests `stream_options.include_usage` by default and respects an explicit client opt-out. Only reported SSE usage is counted. Missing usage contributes zero tokens. Set `streamUsage: false` on providers that reject this option.
 - This project is for personal use and experimentation. You are responsible for complying with each provider's terms of service.
