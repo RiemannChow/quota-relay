@@ -192,9 +192,13 @@ wrangler deploy
 
 本仓库的线上部署地址：`https://quota-relay.riemannchowcn.workers.dev`。`/health` 公开；其他接口都需要配置里的 `server.token`（通过 `Authorization: Bearer <token>` 或 `?token=<token>` 传入）。
 
+在 Workers 上直接打开 `/dashboard` 并输入配置中的访问令牌即可。表单通过 HTTPS 请求体提交令牌，地址栏中不会出现令牌。API 客户端仍可使用 Authorization 请求头。
+
 `RELAY_CONFIG` 必须是单行 JSON 对象。`${ENV_VAR}` 展开和配置文件热更新是 Node 专属；Workers 在 Durable Object 初始化时读取密钥。
 
 Durable Object 持久化 Prometheus 计数器和 UTC 当日汇总。初次读取时分页导入当天的 KV 记录，每批最多 100 条。之后每次调用增量更新汇总，用 `ctx.waitUntil` 将明细归档到 KV。Node 端按顺序异步追加 JSONL，写入完成后结束响应。
+
+首次迁移时若 KV 列表额度已用完，网关继续处理请求，`/stats` 中的 `ledger.partial` 为 `true`，面板会提示当天仅包含恢复记账后的用量。原始明细仍保留在 KV。后续 UTC 日期直接创建空汇总，无需扫描 KV。
 
 ## 限制
 

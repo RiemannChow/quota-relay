@@ -302,3 +302,95 @@ test('stream usage opt-outs are respected and absent usage is never estimated in
   assert.equal(requests[1].stream_options.include_usage, false);
   assert.deepEqual((await stats(environment)).tokens, { prompt: 0, completion: 0 });
 });
+
+test('KV list exhaustion keeps stats, dashboard and chat available across restarts', async (t) => {
+  const kv = mockKV();
+  const list = t.mock.method(kv, 'list', async () => {
+    throw new Error('KV list() limit exceeded for the day.');
+  });
+  const environment = env(config(), kv);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ usage: { prompt_tokens: 7 } }));
+  const read = path => worker.fetch(new Request('https://localhost' + path), environment);
+  assert.equal((await read('/dashboard')).status, 200);
+  assert.equal((await read('/admin/status')).status, 200);
+  assert.equal(list.mock.callCount(), 0);
+  const initial = await stats(environment);
+  assert.equal(initial.partial, true);
+  assert.equal(initial.calls, 0);
+  environment.restart();
+  const [one, two] = await Promise.all([chat(environment), chat(environment)]);
+  assert.deepEqual([one.status, two.status], [200, 200]);
+  environment.restart();
+  const current = await stats(environment);
+  assert.equal(current.partial, true);
+  assert.equal(current.calls, 2);
+  assert.equal(current.tokens.prompt, 14);
+  assert.equal(list.mock.callCount(), 1);
+  assert.equal(globalThis.fetch.mock.callCount(), 2);
+});
+
+test('a partial KV import never double counts a page, and new days skip legacy scans', async (t) => {
+  const date = new Date().toISOString().slice(0, 10);
+  const kv = mockKV();
+  const id = 'ledger:' + date + ':old';
+  await kv.put(id, JSON.stringify({ account: 'a', model: 'm', success: true }));
+  const list = t.mock.method(kv, 'list', async ({ cursor }) => {
+    if (cursor) throw new Error('KV list() limit exceeded for the day.');
+    return { keys: [{ name: id }], list_complete: false, cursor: 'next' };
+  });
+  const environment = env(config(), kv);
+  const summary = await stats(environment);
+  assert.equal(summary.partial, true);
+  assert.equal(summary.calls, 0);
+  environment.map.get('daily:v1').date = '2000-01-01';
+  environment.restart();
+  const next = await stats(environment);
+  assert.equal(next.calls, 0);
+  assert.ok(!next.partial);
+  assert.equal(list.mock.callCount(), 2);
+});
+
+test('health, dashboard and authentication do not require any KV operation', async (t) => {
+  const kv = mockKV();
+  const get = t.mock.method(kv, 'get');
+  const list = t.mock.method(kv, 'list');
+  const cfg = config();
+  cfg.server.token = 'test-gateway-token';
+  const environment = env(cfg, kv);
+  const read = path => worker.fetch(new Request('https://localhost' + path), environment);
+  assert.equal((await read('/health')).status, 200);
+  assert.equal((await read('/dashboard')).status, 401);
+  assert.equal((await read('/dashboard?token=test-gateway-token')).status, 200);
+  assert.equal((await read('/stats')).status, 401);
+  assert.equal(get.mock.callCount(), 0);
+  assert.equal(list.mock.callCount(), 0);
+});
+
+test('browser login keeps the token out of the URL and protected APIs still require auth', async () => {
+  const cfg = config();
+  cfg.server.token = 'valid + & <token>';
+  const environment = env(cfg);
+  const open = (token) => {
+    const headers = { accept: 'text/html' };
+    const init = { headers };
+    if (token !== undefined) {
+      init.method = 'POST';
+      init.body = new URLSearchParams({ token });
+      headers['content-length'] = String(init.body.toString().length);
+    }
+    return worker.fetch(new Request('https://localhost/dashboard', init), environment);
+  };
+  const prompt = await open();
+  assert.equal(prompt.status, 401);
+  assert.match(await prompt.text(), /type="password"/);
+  const denied = await open('wrong');
+  assert.equal(denied.status, 401);
+  assert.match(await denied.text(), /令牌无效/);
+  const page = await open(cfg.server.token);
+  assert.equal(page.status, 200);
+  assert.equal(page.headers.get('cache-control'), 'no-store');
+  const html = await page.text();
+  assert.match(html, /账号池/);
+  assert.doesNotMatch(html, /\?token=/);
+  assert.equal((await worker.fetch(new Request('https://localhost/stats'), environment)).status, 401);
+});

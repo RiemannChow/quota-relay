@@ -41,11 +41,22 @@ export class WorkerState {
     this.store.put(POOL_KEY, { accounts, cursor: this.pool.cursor });
   }
 
-  // Import the current UTC day once. New records update the same durable
-  // aggregate, so polling the dashboard does not rescan every KV entry.
+  // Only a fresh installation can have pre-migration KV entries. Once a
+  // rollup exists, every later UTC day starts empty without a KV scan.
   async restoreDay(date) {
     const saved = this.store.get('daily:v1');
-    if (saved?.date === date) return saved;
+    if (saved) return saved.date === date ? saved : emptyStats(date);
+    try {
+      return await this.importLegacyDay(date);
+    } catch (error) {
+      // Discard incomplete pages. Never present a truncated import as a
+      // complete total, or let a list quota error fail a billable chat.
+      if (!/limit exceeded for the day/i.test(error.message)) throw error;
+      return { ...emptyStats(date), partial: true };
+    }
+  }
+
+  async importLegacyDay(date) {
     const stats = emptyStats(date);
     let cursor;
     do {
@@ -64,7 +75,11 @@ export class WorkerState {
 
   day(date) {
     if (this.currentDay?.date !== date) {
-      const ready = this.restoreDay(date).catch(error => {
+      const ready = this.restoreDay(date).then(stats => {
+        // Persist even empty or partial imports, including read-only sessions.
+        if (this.currentDay?.ready === ready) this.store.put('daily:v1', stats);
+        return stats;
+      }).catch(error => {
         if (this.currentDay?.ready === ready) this.currentDay = null;
         throw error;
       });
