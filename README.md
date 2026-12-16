@@ -192,9 +192,13 @@ wrangler deploy
 
 A live deployment of this repository is available at `https://quota-relay.riemannchowcn.workers.dev`. The health endpoint is public; all other endpoints require the configured `server.token` (sent as `Authorization: Bearer <token>` or `?token=<token>`).
 
+On Workers, open `/dashboard` and enter the configured server token in the sign-in form. The form posts it over HTTPS without putting it in the URL. API clients can still use the Authorization header.
+
 `RELAY_CONFIG` must be a single-line JSON object. `${ENV_VAR}` expansion and config-file hot reload are Node-only; Workers loads the secret when the Durable Object starts.
 
 The Durable Object persists Prometheus counters and the daily UTC summary. On first access it imports all KV pages for the day in batches of up to 100 entries. Later requests update the summary incrementally and archive individual entries in KV via `ctx.waitUntil`. Node serializes asynchronous JSONL appends and awaits each write before finishing the response.
+
+If the KV list quota is exhausted during migration, chat stays available and `/stats` reports `ledger.partial: true`. The dashboard marks that day as incomplete and only counts new activity. Historical entries stay in KV. Subsequent UTC days start fresh without listing KV.
 
 ## Limitations
 

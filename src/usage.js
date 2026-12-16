@@ -43,6 +43,7 @@ export function applyEntry(stats, entry) {
 export function summarize(stats) {
   return {
     date: stats.date,
+    ...(stats.partial ? { partial: true } : {}),
     turns: stats.turns,
     calls: stats.calls,
     failures: stats.failures,

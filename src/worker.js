@@ -3,7 +3,7 @@ import { Router } from './router.js';
 import { relayChat, relayHeaders } from './relay-engine.js';
 import { IdempotencyStore } from './idempotency.js';
 import { Metrics } from './metrics.js';
-import { renderDashboard } from './dashboard.js';
+import { renderDashboard, renderDashboardLogin } from './dashboard.js';
 import { redact } from './logger.js';
 import { WorkerState } from './worker-state.js';
 
@@ -24,6 +24,35 @@ function json(payload, status = 200, headers = {}) {
 
 function unauthorized() {
   return json(openAiError(401, 'Invalid or missing bearer token', 'authentication_error'), 401);
+}
+
+const dashboardHeaders = {
+  'content-type': 'text/html; charset=utf-8',
+  'cache-control': 'no-store',
+  'referrer-policy': 'no-referrer',
+  'x-frame-options': 'DENY',
+};
+
+async function dashboard(request, config, url) {
+  const submitted = request.method === 'POST';
+  let token = url.searchParams.get('token') ?? '';
+  if (submitted) {
+    const type = request.headers.get('content-type')?.split(';')[0];
+    if (type !== 'application/x-www-form-urlencoded') return unauthorized();
+    const size = Number(request.headers.get('content-length'));
+    if (!size || size > 16384) return unauthorized();
+    token = (await request.formData()).get('token');
+  }
+  const expected = config.server.token;
+  if (expected && !(submitted ? token === expected : authorize(request, config, url))) {
+    if (!request.headers.get('accept')?.includes('text/html')) return unauthorized();
+    return new Response(renderDashboardLogin(submitted || Boolean(token)), {
+      status: 401, headers: dashboardHeaders,
+    });
+  }
+  return new Response(renderDashboard({
+    token: expected && token === expected ? token : '', version: VERSION,
+  }), { headers: dashboardHeaders });
 }
 
 function authorize(request, config, url) {
@@ -79,19 +108,21 @@ export class GatewayHandler {
       get: (key) => this.state.getIdempotent(key),
       set: (key, value, ttl) => ctx.waitUntil(this.state.setIdempotent(key, value, ttl)),
     });
-    this.ready = ctx.blockConcurrencyWhile(async () => {
-      const pool = await this.state.init(this.config);
-      return new Router(this.config, pool);
-    });
+  }
+
+  async initRouter() {
+    try {
+      return new Router(this.config, await this.state.init(this.config));
+    } catch (error) {
+      this.ready = undefined;
+      throw error;
+    }
   }
 
   async fetch(request) {
     const { ctx, state, config, idem, metrics } = this;
     const url = new URL(request.url);
     try {
-      const router = await this.ready;
-      const pool = router.pool;
-
       if (url.pathname === '/health' && request.method === 'GET') {
         return json({ ok: true, service: 'quota-relay', version: VERSION, runtime: 'cloudflare-workers' });
       }
@@ -102,19 +133,21 @@ code{background:#f4f4f4;padding:2px 6px;border-radius:4px}h1{margin-bottom:8px}l
 <h1>Quota Relay</h1><p>OpenAI-compatible multi-account gateway · Cloudflare Workers · ${VERSION}</p>
 <p>This endpoint is protected by <code>server.token</code>. Add it as <code>Authorization: Bearer &lt;token&gt;</code> or <code>?token=&lt;token&gt;</code>.</p>
 <ul><li><a href="/health">/health</a> — public liveness probe</li>
-<li><code>/dashboard?token=&lt;token&gt;</code> — web dashboard</li>
+<li><a href="/dashboard">/dashboard</a> — web dashboard</li>
 <li><code>/v1/models</code>, <code>/v1/chat/completions</code> — OpenAI-compatible API</li>
 <li><code>/stats</code>, <code>/admin/status</code>, <code>/metrics</code> — operations endpoints</li></ul>
 </body></html>`;
         return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } });
       }
+      if (url.pathname === '/dashboard' && ['GET', 'POST'].includes(request.method)) {
+        return await dashboard(request, config, url);
+      }
       if (!authorize(request, config, url)) return unauthorized();
 
-      if (url.pathname === '/dashboard' && request.method === 'GET') {
-        return new Response(renderDashboard({ token: config.server.token ? url.searchParams.get('token') ?? '' : '', version: VERSION }), {
-          headers: { 'content-type': 'text/html; charset=utf-8' },
-        });
-      }
+      // The shell and authentication never depend on a KV read. Concurrent
+      // data requests await one initialization of the shared scheduler.
+      const router = await (this.ready ??= this.initRouter());
+      const pool = router.pool;
 
       if (url.pathname === '/v1/models' && request.method === 'GET') {
         return json(router.toOpenAIModels());
@@ -146,6 +179,7 @@ code{background:#f4f4f4;padding:2px 6px;border-radius:4px}h1{margin-bottom:8px}l
           version: VERSION,
           runtime: 'cloudflare-workers',
           uptimeMs: Date.now() - metrics.started,
+          server: { tokenConfigured: Boolean(config.server.token) },
           health: pool.snapshot(),
           models: router.list().map((route) => ({ name: route.name, strategy: route.strategy, candidates: route.candidates.length })),
           accounts: config.accounts.map((account) => ({

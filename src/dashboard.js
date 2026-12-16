@@ -29,6 +29,33 @@ function escapeHtml(value) {
     .replace(/"/g, '&quot;');
 }
 
+export function renderDashboardLogin(invalid) {
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>登录 · Quota Relay</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;display:grid;place-items:center;min-height:100dvh;background:#080c13;color:#e4ecf7;font:15px/1.6 system-ui,sans-serif}
+main{width:min(400px,93vw);padding:32px;background:#101824;border:1px solid #253145;border-radius:18px}
+header{display:flex;gap:10px;align-items:center;color:#7cb6ff;font-weight:650}
+svg{height:22px;width:22px}
+h1{font-size:24px;margin:20px 0}
+label{color:#b4c2d6}
+input,button{font:inherit;width:100%;border-radius:9px;padding:11px 14px}
+input{background:#080c13;border:1px solid #35465d;color:inherit;margin-top:6px}
+button{border:0;background:#87baff;color:#071221;margin-top:20px;cursor:pointer;font-weight:650}
+p{color:#ffacb2;font-size:14px}
+</style></head><body><main>
+<header>${icon('shield')}Quota Relay</header><h1>登录看板</h1>
+<form action="/dashboard" method="post">
+<label for="token">访问令牌</label>
+<input name="token" id="token" type="password" autocomplete="current-password" required autofocus>
+${invalid ? '<p role="alert">令牌无效，请检查后重试。</p>' : ''}
+<button type="submit">打开看板</button>
+</form></main></body></html>`;
+}
+
 export function renderDashboard({ token = '', version = '0.1.0' } = {}) {
   const safeTokenJson = JSON.stringify(token).replace(/</g, '\\u003c');
 
@@ -525,7 +552,20 @@ export function renderDashboard({ token = '', version = '0.1.0' } = {}) {
 const TOKEN = ${safeTokenJson};
 const ICONS = ${JSON.stringify(ICONS)};
 const heads = TOKEN ? { 'x-admin-token': TOKEN } : {};
-document.getElementById('metrics-link').href = '/metrics' + (TOKEN ? '?token=' + encodeURIComponent(TOKEN) : '');
+if (TOKEN) document.getElementById('metrics-link').addEventListener('click', async (event) => {
+  event.preventDefault();
+  const page = window.open('about:blank', '_blank');
+  if (!page) return;
+  page.opener = null;
+  const output = page.document.body.appendChild(page.document.createElement('pre'));
+  output.textContent = '正在加载指标…';
+  try {
+    const response = await fetch('/metrics', { headers: heads });
+    output.textContent = await response.text();
+  } catch {
+    output.textContent = '指标加载失败，请重试。';
+  }
+});
 
 const VIEW_META = {
   overview: { title: '总览', eyebrow: 'WORKSPACE / OVERVIEW' },
@@ -722,9 +762,11 @@ async function load() {
     document.getElementById('overview-accounts').innerHTML = renderAccounts(status.health || [], false);
     document.getElementById('accounts').innerHTML = renderAccounts(status.health || [], true);
     renderModels(status.models || []);
-    document.getElementById('error-banner').hidden = true;
+    const banner = document.getElementById('error-banner');
+    banner.hidden = !stats.partial;
+    banner.textContent = stats.partial ? '今日历史用量暂时无法读取。以下统计仅包含恢复记账后的请求，账号状态仍实时更新。' : '';
     syncChip.classList.remove('error');
-    document.getElementById('sync-text').textContent = '实时同步 · 5s';
+    document.getElementById('sync-text').textContent = stats.partial ? '今日用量不完整' : '实时同步 · 5s';
     hasLoaded = true;
   } catch (error) {
     document.getElementById('error-banner').textContent = '状态同步失败：' + error.message + '。请检查服务或访问令牌后重试。';
