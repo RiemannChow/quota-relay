@@ -1,3 +1,4 @@
+import { StreamUsage } from './stream-usage.js';
 import { AccountPool } from './pool.js';
 import { callUpstream, UpstreamError } from './upstream.js';
 
@@ -24,7 +25,10 @@ export async function relayChat(context, payload, key) {
   const run = () => attemptRelay(context, payload, route);
   if (payload.stream) return run();
   const result = await idem.run(key, run);
-  if (result.replayed) metrics.incReplay();
+  if (result.replayed) {
+    metrics.incReplay();
+    context.persistMetrics?.();
+  }
   return result;
 }
 
@@ -53,6 +57,7 @@ async function attemptRelay(context, payload, route) {
       metrics.observeLatency(latencyMs);
       metrics.addTokens(promptTokens, completionTokens);
       if (rescued) metrics.incRescue();
+      context.persistMetrics?.();
       await ledger.record({
         account, model, success: ok, rescued, latencyMs, error: errorKind, promptTokens, completionTokens,
       });
@@ -105,11 +110,13 @@ async function attemptRelay(context, payload, route) {
 
 // Once the first byte has been forwarded, report failures in-band. Never retry.
 function forwardStream({ reader, firstChunk }, finish) {
+  const usage = new StreamUsage();
+  usage.push(firstChunk);
   let settled = false;
   async function settle(ok) {
     if (settled) return;
     settled = true;
-    await finish(ok, ok ? undefined : 'network');
+    await finish(ok, ok ? undefined : 'network', usage.finish());
   }
   return new ReadableStream({
     start(controller) { controller.enqueue(firstChunk); },
@@ -126,7 +133,11 @@ function forwardStream({ reader, firstChunk }, finish) {
         return;
       }
       if (settled) return;
-      if (!chunk.done) return controller.enqueue(chunk.value);
+      if (!chunk.done) {
+        usage.push(chunk.value);
+        controller.enqueue(chunk.value);
+        return;
+      }
       await settle(true);
       controller.close();
     },

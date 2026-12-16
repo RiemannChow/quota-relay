@@ -42,6 +42,9 @@ function healthyUpstream(counter, { stream = false } = {}) {
         res.write(`data: ${JSON.stringify({ id: 'chunk-1', model: payload.model })}\n\n`);
         setTimeout(() => {
           res.write(`data: ${JSON.stringify({ id: 'chunk-2' })}\n\n`);
+          if (payload.stream_options?.include_usage) {
+            res.write('data: {"usage":{"prompt_tokens":5,"completion_tokens":7}}\n\n');
+          }
           res.end('data: [DONE]\n\n');
         }, 10);
         return;
@@ -178,6 +181,10 @@ test('streaming requests can fail over before the first byte and expose model li
     assert.ok(text.includes('chunk-1'));
     assert.ok(text.includes('chunk-2'));
     assert.ok(text.includes('[DONE]'));
+    const { ledger } = await (await fetch(`http://127.0.0.1:${relay.port}/stats`)).json();
+    assert.deepEqual(ledger.tokens, { prompt: 5, completion: 7 });
+    assert.equal(ledger.turns, 1);
+    assert.equal(ledger.rescues, 1);
   } finally {
     await relay.stop();
   }

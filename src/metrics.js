@@ -3,14 +3,24 @@ function escapeLabel(value) {
 }
 
 export class Metrics {
-  constructor() {
+  constructor(saved = {}) {
     this.started = Date.now();
-    this.requests = new Map();
-    this.rescues = 0;
-    this.latency = { sum: 0, count: 0 };
-    this.tokens = { prompt: 0, completion: 0 };
+    this.requests = new Map(saved.requests);
+    this.rescues = saved.rescues ?? 0;
+    this.latency = saved.latency ?? { sum: 0, count: 0 };
+    this.tokens = saved.tokens ?? { prompt: 0, completion: 0 };
     this.health = new Map();
-    this.idempotentReplays = 0;
+    this.idempotentReplays = saved.idempotentReplays ?? 0;
+  }
+
+  counters() {
+    return {
+      requests: [...this.requests],
+      rescues: this.rescues,
+      latency: this.latency,
+      tokens: this.tokens,
+      idempotentReplays: this.idempotentReplays,
+    };
   }
 
   incRequest(account, model, outcome) {

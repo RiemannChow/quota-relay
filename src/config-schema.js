@@ -17,6 +17,9 @@ export function validateConfig(config) {
       }
       if (typeof account.apiKey !== 'string' || !account.apiKey) errors.push(`${where}.apiKey is required`);
       if (account.models !== undefined && !Array.isArray(account.models)) errors.push(`${where}.models must be an array`);
+      if (account.streamUsage !== undefined && typeof account.streamUsage !== 'boolean') {
+        errors.push(`${where}.streamUsage must be a boolean`);
+      }
       for (const key of ['reserve', 'reserveRequests']) {
         if (account[key] !== undefined && (!Number.isSafeInteger(account[key]) || account[key] < 0)) {
           errors.push(`${where}.${key} must be a non-negative integer`);

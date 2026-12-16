@@ -1,3 +1,4 @@
+import { emptyStats, applyEntry, summarize } from './usage.js';
 import { AccountPool } from './pool.js';
 
 const POOL_KEY = 'scheduler:v1';
@@ -40,51 +41,50 @@ export class WorkerState {
     this.store.put(POOL_KEY, { accounts, cursor: this.pool.cursor });
   }
 
-  async recordLedger(entry) {
-    const date = new Date().toISOString().slice(0, 10);
+  // Import the current UTC day once. New records update the same durable
+  // aggregate, so polling the dashboard does not rescan every KV entry.
+  async restoreDay(date) {
+    const saved = this.store.get('daily:v1');
+    if (saved?.date === date) return saved;
+    const stats = emptyStats(date);
+    let cursor;
+    do {
+      const page = await this.kv.list({ prefix: `${LEDGER_PREFIX}${date}:`, cursor });
+      for (let i = 0; i < page.keys.length; i += 100) {
+        const batch = page.keys.slice(i, i + 100).map(key => key.name);
+        const values = await this.kv.get(batch, 'json');
+        for (const entry of values.values()) {
+          if (entry) applyEntry(stats, entry);
+        }
+      }
+      cursor = page.list_complete ? undefined : page.cursor;
+    } while (cursor);
+    return stats;
+  }
+
+  day(date) {
+    if (this.currentDay?.date !== date) {
+      const ready = this.restoreDay(date).catch(error => {
+        if (this.currentDay?.ready === ready) this.currentDay = null;
+        throw error;
+      });
+      this.currentDay = { date, ready };
+    }
+    return this.currentDay.ready;
+  }
+
+  async recordLedger(entry, ctx) {
+    const ts = new Date().toISOString();
+    const date = ts.slice(0, 10);
+    const stats = await this.day(date);
+    applyEntry(stats, entry);
+    if (this.currentDay?.date === date) this.store.put('daily:v1', stats);
     const key = `${LEDGER_PREFIX}${date}:${Date.now()}:${crypto.randomUUID()}`;
-    await this.kv.put(key, JSON.stringify({ ts: new Date().toISOString(), ...entry }));
+    ctx.waitUntil(this.kv.put(key, JSON.stringify({ ts, ...entry })));
   }
 
   async getLedgerSummary() {
-    const date = new Date().toISOString().slice(0, 10);
-    const listed = await this.kv.list({ prefix: `${LEDGER_PREFIX}${date}:` });
-    const summary = {
-      date,
-      turns: 0,
-      calls: 0,
-      failures: 0,
-      rescues: 0,
-      tokens: { prompt: 0, completion: 0 },
-      avgLatencyMs: 0,
-      accounts: {},
-      models: {},
-    };
-    let latencySum = 0;
-    let latencyCount = 0;
-    for (const key of listed.keys.slice(0, 1000)) {
-      const entry = await this.kv.get(key.name, 'json');
-      if (!entry) continue;
-      summary.calls++;
-      if (entry.success) summary.turns++;
-      else summary.failures++;
-      if (entry.rescued) summary.rescues++;
-      summary.tokens.prompt += entry.promptTokens ?? 0;
-      summary.tokens.completion += entry.completionTokens ?? 0;
-      if (entry.latencyMs) {
-        latencySum += entry.latencyMs;
-        latencyCount++;
-      }
-      const account = (summary.accounts[entry.account] ??= { calls: 0, failures: 0, tokens: 0 });
-      account.calls++;
-      if (!entry.success) account.failures++;
-      account.tokens += (entry.promptTokens ?? 0) + (entry.completionTokens ?? 0);
-      const model = (summary.models[entry.model] ??= { calls: 0, failures: 0 });
-      model.calls++;
-      if (!entry.success) model.failures++;
-    }
-    summary.avgLatencyMs = latencyCount ? Math.round(latencySum / latencyCount) : 0;
-    return summary;
+    return summarize(await this.day(new Date().toISOString().slice(0, 10)));
   }
 
   async getIdempotent(key) {
