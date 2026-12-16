@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import worker, { RelayGateway } from '../src/worker.js';
+import worker, { GatewayHandler } from '../src/worker.js';
 
 function mockKV() {
   const map = new Map();
@@ -37,7 +37,7 @@ function env(config, kv = mockKV()) {
     RELAY_GATEWAY: {
       getByName(name) {
         assert.equal(name, 'default');
-        gateway ??= new RelayGateway({ ...ctx(), storage, blockConcurrencyWhile: (fn) => fn() }, environment);
+        gateway ??= new GatewayHandler({ ...ctx(), storage, blockConcurrencyWhile: (fn) => fn() }, environment);
         return gateway;
       },
     },
@@ -177,4 +177,48 @@ test('an expired legacy cooldown admits one probe alongside a healthy backup', a
     release();
   }
   assert.equal((await first).headers.get('x-relay-account'), 'a');
+});
+
+test('Worker shares in-flight calls and replays the relay metadata after eviction', async (t) => {
+  const environment = env(config());
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ id: 'answer' }));
+  const run = () => worker.fetch(new Request('http://localhost/v1/chat/completions', {
+    method: 'POST', body: JSON.stringify({ model: 'auto' }),
+    headers: { 'Idempotency-Key': 'worker-test' },
+  }), environment);
+  const pair = await Promise.all([run(), run()]);
+  assert.equal(pair.filter(r => r.headers.has('x-relay-replay')).length, 1);
+  environment.restart();
+  const replay = await run();
+  assert.equal(replay.headers.get('x-relay-account'), 'a');
+  assert.equal(replay.headers.get('x-relay-replay'), '1');
+  assert.equal(globalThis.fetch.mock.callCount(), 1);
+});
+
+test('invalid upstream JSON fails over without double counting', async (t) => {
+  const environment = env(config());
+  t.mock.method(globalThis, 'fetch', async url => url.includes('a.test')
+    ? new Response('<html>unavailable</html>') : Response.json({ id: 'ok' }));
+  const response = await chat(environment);
+  assert.equal(response.headers.get('x-relay-account'), 'b');
+  const { ledger } = await (await worker.fetch(new Request('http://localhost/stats'), environment)).json();
+  assert.equal(ledger.calls, 2);
+  assert.equal(ledger.failures, 1);
+  assert.equal(ledger.rescues, 1);
+});
+
+test('an interrupted stream reports an SSE error once and never tries a second provider', async (t) => {
+  const environment = env(config());
+  t.mock.method(globalThis, 'fetch', async () => new Response(new ReadableStream({
+    start(c) { c.enqueue(new TextEncoder().encode('data: {"id":"chunk"}\n\n')); },
+    pull(c) { c.error(new Error('interrupted')); },
+  })));
+  const response = await chat(environment, { stream: true });
+  const text = await response.text();
+  assert.match(text, /"id":"chunk"/);
+  assert.match(text, /Upstream stream interrupted/);
+  assert.equal(globalThis.fetch.mock.callCount(), 1);
+  const { ledger } = await (await worker.fetch(new Request('http://localhost/stats'), environment)).json();
+  assert.equal(ledger.failures, 1);
+  assert.equal(ledger.turns, 0);
 });

@@ -1,7 +1,7 @@
-import { validateConfig } from './config.js';
-import { buildModelRoutes } from './model-routes.js';
-import { AccountPool } from './pool.js';
-import { callUpstream } from './upstream.js';
+import { validateConfig, applyRelayDefaults } from './config-schema.js';
+import { Router } from './router.js';
+import { relayChat, relayHeaders } from './relay-engine.js';
+import { IdempotencyStore } from './idempotency.js';
 import { Metrics } from './metrics.js';
 import { renderDashboard } from './dashboard.js';
 import { redact } from './logger.js';
@@ -18,7 +18,7 @@ function json(payload, status = 200, headers = {}) {
   const body = JSON.stringify(payload);
   return new Response(body, {
     status,
-    headers: { 'content-type': 'application/json; charset=utf-8', 'content-length': String(body.length), ...headers },
+    headers: { 'content-type': 'application/json; charset=utf-8', ...headers },
   });
 }
 
@@ -40,15 +40,7 @@ function loadConfig(env) {
   if (!env.RELAY_CONFIG) throw new Error('RELAY_CONFIG secret is not set');
   const config = JSON.parse(env.RELAY_CONFIG);
   config.server = { host: '127.0.0.1', port: 8787, token: '', ...config.server };
-  config.relay = {
-    strategy: 'adaptive',
-    cooldownMs: 60_000,
-    maxCooldownMs: 600_000,
-    maxAttempts: 3,
-    timeoutMs: 120_000,
-    reserveRatio: 0.02,
-    ...config.relay,
-  };
+  applyRelayDefaults(config);
   config.accounts ??= [];
   config.models ??= [];
   const errors = validateConfig(config);
@@ -77,21 +69,28 @@ export default {
   },
 };
 
-export class RelayGateway {
+export class GatewayHandler {
   constructor(ctx, env) {
     this.ctx = ctx;
     this.state = new WorkerState(env.QUOTA_RELAY_KV, ctx.storage.kv);
     this.config = loadConfig(env);
-    this.routes = buildModelRoutes(this.config);
-    this.ready = ctx.blockConcurrencyWhile(() => this.state.init(this.config));
+    this.idem = new IdempotencyStore(300_000, {
+      get: (key) => this.state.getIdempotent(key),
+      set: (key, value, ttl) => ctx.waitUntil(this.state.setIdempotent(key, value, ttl)),
+    });
+    this.ready = ctx.blockConcurrencyWhile(async () => {
+      const pool = await this.state.init(this.config);
+      return new Router(this.config, pool);
+    });
   }
 
   async fetch(request) {
-    const { ctx, state, config, routes } = this;
+    const { ctx, state, config, idem } = this;
     const url = new URL(request.url);
     try {
       const metrics = new Metrics();
-      const pool = await this.ready;
+      const router = await this.ready;
+      const pool = router.pool;
 
       if (url.pathname === '/health' && request.method === 'GET') {
         return json({ ok: true, service: 'quota-relay', version: VERSION, runtime: 'cloudflare-workers' });
@@ -118,130 +117,22 @@ code{background:#f4f4f4;padding:2px 6px;border-radius:4px}h1{margin-bottom:8px}l
       }
 
       if (url.pathname === '/v1/models' && request.method === 'GET') {
-        return json({
-          object: 'list',
-          data: [...routes.values()].map((route) => ({
-            id: route.name,
-            object: 'model',
-            created: 0,
-            owned_by: 'quota-relay',
-            candidates: route.candidates.length,
-          })),
-        });
+        return json(router.toOpenAIModels());
       }
 
       if (url.pathname === '/v1/chat/completions' && request.method === 'POST') {
         const payload = await readJson(request);
-        if (!payload.model || typeof payload.model !== 'string') {
-          return json(openAiError(400, '`model` is required', 'invalid_request_error'), 400);
-        }
-        const route = routes.get(payload.model);
-        if (!route?.candidates.length) {
-          return json(openAiError(404, `Unknown model "${payload.model}"`, 'invalid_request_error'), 404);
-        }
-
-        const idemKey = request.headers.get('idempotency-key') ?? '';
-        if (idemKey && !payload.stream) {
-          const cached = await state.getIdempotent(idemKey);
-          if (cached) {
-            return json(cached.body ?? cached, cached.status ?? 200, { 'x-relay-replay': '1', ...(cached.headers ?? {}) });
-          }
-        }
-
-        const tokens = Math.max(1, Math.ceil(JSON.stringify(payload.messages ?? []).length / 4));
-        const attempts = Math.min(config.relay.maxAttempts, route.candidates.length);
-        const exclude = new Set();
-        let lastError = null;
-
-        for (let attempt = 0; attempt < attempts; attempt++) {
-          const picked = pool.select(route.candidates, route.strategy ?? config.relay.strategy, {
-            tokens,
-            exclude,
-          });
-          if (!picked) break;
-          // Reserve capacity before the first await so overlapping requests see it.
-          state.persistState();
-          exclude.add(picked.accountId);
-          const started = Date.now();
-
-          try {
-            const upstream = await callUpstream({
-              account: picked.state.config,
-              payload: { ...payload, model: picked.model },
-              timeoutMs: config.relay.timeoutMs,
-              stream: Boolean(payload.stream),
-            });
-            const latencyMs = Date.now() - started;
-            pool.noteHeaders(picked.accountId, upstream.headers);
-            pool.recordResult(picked.accountId, { ok: true, latencyMs });
-            metrics.incRequest(picked.accountId, picked.model, 'success');
-            metrics.observeLatency(latencyMs);
-            state.persistState();
-
-            if (payload.stream) {
-              ctx.waitUntil(state.recordLedger({
-                account: picked.accountId,
-                model: picked.model,
-                success: true,
-                rescued: attempt > 0,
-                latencyMs,
-              }));
-              if (attempt > 0) metrics.incRescue();
-              return new Response(upstream.stream, {
-                status: 200,
-                headers: {
-                  'content-type': upstream.headers.get('content-type') ?? 'text/event-stream',
-                  'x-relay-account': picked.accountId,
-                  'x-relay-rescued': String(attempt > 0),
-                },
-              });
-            }
-
-            const body = JSON.parse(upstream.text);
-            const usage = body?.usage ?? {};
-            const promptTokens = Number(usage.prompt_tokens ?? usage.input_tokens ?? 0);
-            const completionTokens = Number(usage.completion_tokens ?? usage.output_tokens ?? 0);
-            const ledgerEntry = {
-              account: picked.accountId,
-              model: picked.model,
-              success: true,
-              rescued: attempt > 0,
-              latencyMs,
-              promptTokens,
-              completionTokens,
-            };
-            ctx.waitUntil(state.recordLedger(ledgerEntry));
-            metrics.addTokens(promptTokens, completionTokens);
-            if (attempt > 0) metrics.incRescue();
-
-            const response = json(body, 200, {
-              'x-relay-account': picked.accountId,
-              'x-relay-rescued': String(attempt > 0),
-            });
-            if (idemKey) ctx.waitUntil(state.setIdempotent(idemKey, { status: 200, body }));
-            return response;
-          } catch (error) {
-            const latencyMs = Date.now() - started;
-            const kind = AccountPool.classifyError(error);
-            pool.recordResult(picked.accountId, { ok: false, latencyMs, errorKind: kind, error: error.body });
-            metrics.incRequest(picked.accountId, picked.model, 'failure');
-            state.persistState();
-            ctx.waitUntil(state.recordLedger({
-              account: picked.accountId,
-              model: picked.model,
-              success: false,
-              latencyMs,
-              error: kind,
-            }));
-            lastError = error;
-          }
-        }
-
-        const status = lastError?.status === 401 || lastError?.status === 403 ? 401 : 503;
-        const message = lastError
-          ? `All ${attempts} upstream attempt(s) failed. Last error: ${lastError.message}`
-          : 'No healthy account available';
-        return json(openAiError(status, message), status);
+        const result = await relayChat({
+          config, router, pool, metrics, idem,
+          ledger: { record: (entry) => ctx.waitUntil(state.recordLedger(entry)) },
+          persistState: () => state.persistState(),
+        }, payload, request.headers.get('idempotency-key'));
+        const headers = relayHeaders(result);
+        if (!result.stream) return json(result.body, result.status, headers);
+        return new Response(result.stream, {
+          status: result.status,
+          headers: { ...headers, ...result.headers, 'cache-control': 'no-cache' },
+        });
       }
 
       if (url.pathname === '/stats' && request.method === 'GET') {
@@ -254,7 +145,7 @@ code{background:#f4f4f4;padding:2px 6px;border-radius:4px}h1{margin-bottom:8px}l
           version: VERSION,
           runtime: 'cloudflare-workers',
           health: pool.snapshot(),
-          models: [...routes.values()].map((route) => ({ name: route.name, strategy: route.strategy, candidates: route.candidates.length })),
+          models: router.list().map((route) => ({ name: route.name, strategy: route.strategy, candidates: route.candidates.length })),
           accounts: config.accounts.map((account) => ({
             id: account.id,
             name: account.name ?? account.id,
@@ -274,7 +165,8 @@ code{background:#f4f4f4;padding:2px 6px;border-radius:4px}h1{margin-bottom:8px}l
 
       return json(openAiError(404, 'Not found', 'invalid_request_error'), 404);
     } catch (error) {
-      return json(openAiError(error.status ?? 500, error.message), error.status ?? 500);
+      const status = error.status ?? (error instanceof SyntaxError ? 400 : 500);
+      return json(openAiError(status, error.message), status);
     }
   }
 }

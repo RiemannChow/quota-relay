@@ -154,7 +154,12 @@ node src/cli.js start   --config config/config.json   # 启动网关
 src/
   cli.js           CLI 入口与进程生命周期
   config.js        配置加载、环境变量展开、校验、模型路由、热更新
-  server.js        HTTP 网关、故障转移循环、幂等、各类端点
+  server.js        Node HTTP 接入和管理接口
+  cloudflare.js    Durable Object 入口
+  worker.js        Workers HTTP 接入
+  config-schema.js 两端共用的配置默认值和校验
+  relay-engine.js  两端共享的参数校验、故障转移、流式转发和记账流程
+  model-routes.js  模型发现和别名展开
   pool.js          账号状态、熔断器、EWMA 评分、选择策略
   router.js        逻辑模型到上游候选的解析
   upstream.js      OpenAI 兼容调用、错误分类、首块缓冲

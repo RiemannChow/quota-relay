@@ -1,0 +1,71 @@
+const STRATEGIES = new Set(['adaptive', 'round-robin', 'priority', 'cheapest']);
+
+export function validateConfig(config) {
+  const errors = [];
+  if (!config || typeof config !== 'object') return ['config must be a JSON object'];
+
+  if (!Array.isArray(config.accounts)) errors.push('accounts must be an array');
+  else {
+    const seen = new Set();
+    for (const [index, account] of config.accounts.entries()) {
+      const where = `accounts[${index}]`;
+      if (!account.id || typeof account.id !== 'string') errors.push(`${where}.id is required`);
+      else if (seen.has(account.id)) errors.push(`duplicate account id: ${account.id}`);
+      else seen.add(account.id);
+      if (!account.baseUrl || !/^https?:\/\//i.test(account.baseUrl)) {
+        errors.push(`${where}.baseUrl must be an http(s) URL`);
+      }
+      if (typeof account.apiKey !== 'string' || !account.apiKey) errors.push(`${where}.apiKey is required`);
+      if (account.models !== undefined && !Array.isArray(account.models)) errors.push(`${where}.models must be an array`);
+      for (const key of ['reserve', 'reserveRequests']) {
+        if (account[key] !== undefined && (!Number.isSafeInteger(account[key]) || account[key] < 0)) {
+          errors.push(`${where}.${key} must be a non-negative integer`);
+        }
+      }
+      for (const key of ['priority', 'costMultiplier', 'weight']) {
+        if (account[key] !== undefined && !Number.isFinite(account[key])) errors.push(`${where}.${key} must be a number`);
+      }
+    }
+  }
+
+  const strategy = config.relay?.strategy;
+  if (strategy !== undefined && !STRATEGIES.has(strategy)) {
+    errors.push(`relay.strategy must be one of ${[...STRATEGIES].join(', ')}`);
+  }
+  for (const key of ['cooldownMs', 'maxCooldownMs', 'maxAttempts', 'timeoutMs', 'reserveRatio']) {
+    const value = config.relay?.[key];
+    if (value !== undefined && (!Number.isFinite(value) || value < 0)) errors.push(`relay.${key} must be a non-negative number`);
+  }
+
+  const ids = new Set((config.accounts ?? []).map((account) => account.id));
+  if (!Array.isArray(config.models)) errors.push('models must be an array');
+  else {
+    for (const [index, model] of config.models.entries()) {
+      const where = `models[${index}]`;
+      if (!model.name || typeof model.name !== 'string') errors.push(`${where}.name is required`);
+      if (model.strategy !== undefined && !STRATEGIES.has(model.strategy)) errors.push(`${where}.strategy is invalid`);
+      if (model.candidates !== undefined) {
+        if (!Array.isArray(model.candidates)) errors.push(`${where}.candidates must be an array`);
+        else {
+          for (const candidate of model.candidates) {
+            if (!ids.has(candidate.accountId)) errors.push(`${where} references unknown account: ${candidate.accountId}`);
+            if (!candidate.model || typeof candidate.model !== 'string') errors.push(`${where} candidate.model is required`);
+          }
+        }
+      }
+    }
+  }
+  return errors;
+}
+
+export function applyRelayDefaults(config) {
+  config.relay = {
+    strategy: 'adaptive',
+    cooldownMs: 60_000,
+    maxCooldownMs: 600_000,
+    maxAttempts: 3,
+    timeoutMs: 120_000,
+    reserveRatio: 0.02,
+    ...config.relay,
+  };
+}
