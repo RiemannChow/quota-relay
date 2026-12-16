@@ -191,8 +191,9 @@ export class AccountPool {
     }
     if (!eligible.length) return null;
 
-    const healthy = eligible.filter((entry) => entry.state.status === 'healthy');
-    const pool = healthy.length ? healthy : eligible;
+    // Give recovered accounts one probe even if a backup is always healthy.
+    const probes = eligible.filter((entry) => entry.state.status === 'half-open');
+    const pool = probes.length ? probes : eligible;
     let chosen;
 
     switch (strategy) {

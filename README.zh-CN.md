@@ -146,7 +146,7 @@ node src/cli.js start   --config config/config.json   # 启动网关
 
 如果配置了 `server.token`，需要在地址后加 `?token=<你的token>`，例如 `http://127.0.0.1:8787/dashboard?token=secret`。页面会用这个 token 调用接口并打开 `/metrics` 链接；请仅在可信本地网络使用。
 
-运行测试：`npm test`（18 个测试，无需安装依赖）。
+运行测试：`npm test`（无需安装依赖）。
 
 ## 架构
 
@@ -167,9 +167,9 @@ src/
 
 ## 部署到 Cloudflare Workers
 
-仓库里除了 Node 网关，还附带了一个 Workers 适配层（`src/worker.js`）。它暴露相同的 `/health`、`/v1/models`、`/v1/chat/completions`、`/stats`、`/admin/status`、`/metrics` 和 `/dashboard` 接口，只是把状态放进 KV 命名空间，而不是本地文件：
+仓库里除了 Node 网关，还附带了一个 Workers 适配层（`src/worker.js`）。它暴露相同的 `/health`、`/v1/models`、`/v1/chat/completions`、`/stats`、`/admin/status`、`/metrics` 和 `/dashboard` 接口，并使用以下存储方式。
 
-- 账号健康/冷却 → `pool:*`
+- 账号健康、冷却、分钟窗口和轮询位置由同一个 SQLite Durable Object 调度。保留 wrangler.toml 中的 `RELAY_GATEWAY` 绑定和 v1 迁移，首次启动会从 KV 的 `pool:*` 导入已配置账号的旧状态。
 - 每日用量账本 → `ledger:<日期>:*`
 - 幂等缓存 → `idem:*`（使用 KV TTL）
 
@@ -188,7 +188,7 @@ wrangler deploy
 
 `RELAY_CONFIG` 必须是单行 JSON 对象。`${ENV_VAR}` 展开和配置文件热更新是 Node 专属；Workers 里密钥在请求时读取。Worker 使用 `nodejs_compat` 来兼容共享模块里的少量 Node 内置 API。
 
-与 Node 网关的差异：KV 的池状态是最终一致的；账本汇总每天最多读取 1000 条；KV 写入走 `ctx.waitUntil`，不会拖慢响应。
+与 Node 网关的差异：账本汇总每天最多读取 1000 条；KV 写入走 `ctx.waitUntil`，不会拖慢响应。
 
 ## 限制
 

@@ -72,17 +72,26 @@ async function readJson(request) {
 }
 
 export default {
-  async fetch(request, env, ctx) {
+  fetch(request, env) {
+    return env.RELAY_GATEWAY.getByName('default').fetch(request);
+  },
+};
+
+export class RelayGateway {
+  constructor(ctx, env) {
+    this.ctx = ctx;
+    this.state = new WorkerState(env.QUOTA_RELAY_KV, ctx.storage.kv);
+    this.config = loadConfig(env);
+    this.routes = buildModelRoutes(this.config);
+    this.ready = ctx.blockConcurrencyWhile(() => this.state.init(this.config));
+  }
+
+  async fetch(request) {
+    const { ctx, state, config, routes } = this;
     const url = new URL(request.url);
-    let config;
-    let state;
-    let metrics;
     try {
-      config = loadConfig(env);
-      metrics = new Metrics();
-      state = new WorkerState(env.QUOTA_RELAY_KV);
-      const pool = await state.init(config, metrics);
-      const routes = buildModelRoutes(config);
+      const metrics = new Metrics();
+      const pool = await this.ready;
 
       if (url.pathname === '/health' && request.method === 'GET') {
         return json({ ok: true, service: 'quota-relay', version: VERSION, runtime: 'cloudflare-workers' });
@@ -150,6 +159,8 @@ code{background:#f4f4f4;padding:2px 6px;border-radius:4px}h1{margin-bottom:8px}l
             exclude,
           });
           if (!picked) break;
+          // Reserve capacity before the first await so overlapping requests see it.
+          state.persistState();
           exclude.add(picked.accountId);
           const started = Date.now();
 
@@ -165,7 +176,7 @@ code{background:#f4f4f4;padding:2px 6px;border-radius:4px}h1{margin-bottom:8px}l
             pool.recordResult(picked.accountId, { ok: true, latencyMs });
             metrics.incRequest(picked.accountId, picked.model, 'success');
             metrics.observeLatency(latencyMs);
-            ctx.waitUntil(state.persistState());
+            state.persistState();
 
             if (payload.stream) {
               ctx.waitUntil(state.recordLedger({
@@ -200,7 +211,6 @@ code{background:#f4f4f4;padding:2px 6px;border-radius:4px}h1{margin-bottom:8px}l
               completionTokens,
             };
             ctx.waitUntil(state.recordLedger(ledgerEntry));
-            ctx.waitUntil(state.persistState());
             metrics.addTokens(promptTokens, completionTokens);
             if (attempt > 0) metrics.incRescue();
 
@@ -215,7 +225,7 @@ code{background:#f4f4f4;padding:2px 6px;border-radius:4px}h1{margin-bottom:8px}l
             const kind = AccountPool.classifyError(error);
             pool.recordResult(picked.accountId, { ok: false, latencyMs, errorKind: kind, error: error.body });
             metrics.incRequest(picked.accountId, picked.model, 'failure');
-            ctx.waitUntil(state.persistState());
+            state.persistState();
             ctx.waitUntil(state.recordLedger({
               account: picked.accountId,
               model: picked.model,
@@ -266,5 +276,5 @@ code{background:#f4f4f4;padding:2px 6px;border-radius:4px}h1{margin-bottom:8px}l
     } catch (error) {
       return json(openAiError(error.status ?? 500, error.message), error.status ?? 500);
     }
-  },
-};
+  }
+}

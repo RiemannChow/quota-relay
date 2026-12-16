@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import worker from '../src/worker.js';
+import worker, { RelayGateway } from '../src/worker.js';
 
 function mockKV() {
   const map = new Map();
@@ -25,7 +25,24 @@ function mockKV() {
 }
 
 function env(config, kv = mockKV()) {
-  return { RELAY_CONFIG: JSON.stringify(config), QUOTA_RELAY_KV: kv };
+  const map = new Map();
+  const storage = { kv: {
+    get: (key) => structuredClone(map.get(key)),
+    put: (key, value) => map.set(key, structuredClone(value)),
+  } };
+  let gateway;
+  const environment = {
+    RELAY_CONFIG: JSON.stringify(config), QUOTA_RELAY_KV: kv, map,
+    restart() { gateway = undefined; },
+    RELAY_GATEWAY: {
+      getByName(name) {
+        assert.equal(name, 'default');
+        gateway ??= new RelayGateway({ ...ctx(), storage, blockConcurrencyWhile: (fn) => fn() }, environment);
+        return gateway;
+      },
+    },
+  };
+  return environment;
 }
 
 const config = () => ({
@@ -74,7 +91,7 @@ test('worker enforces token when configured', async () => {
   assert.equal(adminHeader.status, 200);
 });
 
-test('worker fails over and persists pool state to KV', async () => {
+test('worker fails over and persists cooldowns across restarts', async () => {
   const kv = mockKV();
   const environment = env(config(), kv);
   const originalFetch = globalThis.fetch;
@@ -98,9 +115,66 @@ test('worker fails over and persists pool state to KV', async () => {
     assert.equal(response.headers.get('x-relay-account'), 'b');
     assert.equal(response.headers.get('x-relay-rescued'), 'true');
     assert.equal((await response.json()).id, 'ok');
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    assert.ok([...kv.map.keys()].some((key) => key.startsWith('pool:a')));
+    environment.restart();
+    const status = await worker.fetch(new Request('http://localhost/admin/status'), environment);
+    assert.equal((await status.json()).health[0].status, 'cooling');
+    assert.ok(!JSON.stringify([...environment.map]).includes('k1'));
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+function chat(environment, params = {}) {
+  return worker.fetch(new Request('http://localhost/v1/chat/completions', {
+    method: 'POST', body: JSON.stringify({ model: 'auto', messages: [], ...params }),
+  }), environment);
+}
+
+test('round-robin position and minute budgets survive object eviction', async (t) => {
+  const cfg = config();
+  cfg.models[0].strategy = 'round-robin';
+  for (const account of cfg.accounts) account.limits = { rpm: 2, tpm: 2 };
+  const environment = env(cfg);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ id: 'ok' }));
+  for (const id of ['a', 'b', 'a', 'b']) {
+    assert.equal((await chat(environment)).headers.get('x-relay-account'), id);
+    environment.restart();
+  }
+  assert.equal((await chat(environment)).status, 503);
+  assert.equal(globalThis.fetch.mock.callCount(), 4);
+});
+
+test('overlapping requests reserve their slot before the upstream completes', async (t) => {
+  const cfg = config();
+  for (const account of cfg.accounts) account.limits = { rpm: 1 };
+  const environment = env(cfg);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ id: 'ok' }));
+  const responses = await Promise.all([chat(environment), chat(environment), chat(environment)]);
+  assert.deepEqual(responses.map(r => r.status).sort(), [200, 200, 503]);
+  assert.equal(globalThis.fetch.mock.callCount(), 2);
+});
+
+test('an expired legacy cooldown admits one probe alongside a healthy backup', async (t) => {
+  const kv = mockKV();
+  await kv.put('pool:a', JSON.stringify({ id: 'a', status: 'cooling', cooldownUntil: Date.now() - 1 }));
+  const environment = env(config(), kv);
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => {
+    t.mock.method(globalThis, 'fetch', async (url) => {
+      if (url.includes('a.test')) {
+        resolve();
+        await pending;
+      }
+      return Response.json({ id: 'ok' });
+    });
+  });
+  const first = chat(environment);
+  await started;
+  try {
+    assert.equal((await chat(environment)).headers.get('x-relay-account'), 'b');
+  } finally {
+    release();
+  }
+  assert.equal((await first).headers.get('x-relay-account'), 'a');
 });
