@@ -1,83 +1,43 @@
 import { AccountPool } from './pool.js';
 
-const STATE_PREFIX = 'pool:';
+const POOL_KEY = 'scheduler:v1';
 const LEDGER_PREFIX = 'ledger:';
 const IDEM_PREFIX = 'idem:';
 
-/**
- * Cloudflare Workers have no shared memory and no writable filesystem.
- * This layer keeps account health in KV and appends ledger entries as
- * individual KV keys, which is enough for a small gateway deployment.
- */
+// One Durable Object owns all scheduling decisions. Only runtime counters go
+// into its synchronous SQLite-backed KV store. Provider credentials stay in env.
 export class WorkerState {
-  constructor(kv) {
+  constructor(kv, store) {
     this.kv = kv;
-    this.pool = null;
-    this.metrics = null;
+    this.store = store;
   }
 
-  async init(config, metrics) {
-    this.metrics = metrics;
-    const stored = await this.kv.list({ prefix: STATE_PREFIX });
-    const states = new Map();
-    for (const key of stored.keys) {
-      try {
-        const data = await this.kv.get(key.name, 'json');
-        if (data?.id) states.set(data.id, data);
-      } catch {
-        // ignore malformed entries
-      }
-    }
-    this.pool = new AccountPool(config.accounts, config.relay);
-    for (const [id, state] of states) {
-      const current = this.pool.get(id);
+  async init(config) {
+    const pool = new AccountPool(config.accounts, config.relay);
+    this.pool = pool;
+    const saved = this.store.get(POOL_KEY);
+    // Import existing installations once. Old KV keys remain untouched.
+    const accounts = saved?.accounts ?? await Promise.all(config.accounts.map(
+      ({ id }) => this.kv.get('pool:' + id, 'json')
+    ));
+    pool.cursor = saved?.cursor ?? 0;
+    for (const state of accounts) {
+      const current = pool.get(state?.id);
       if (!current) continue;
-      Object.assign(current, {
-        status: state.status ?? 'healthy',
-        cooldownUntil: state.cooldownUntil ?? 0,
-        failures: state.failures ?? 0,
-        successes: state.successes ?? 0,
-        requests: state.requests ?? 0,
-        ewmaLatencyMs: state.ewmaLatencyMs ?? 0,
-        successRate: state.successRate ?? 1,
-        remainingRequests: state.remainingRequests ?? null,
-        remainingTokens: state.remainingTokens ?? null,
-        requestsResetAt: state.requestsResetAt ?? 0,
-        tokensResetAt: state.tokensResetAt ?? 0,
-        lastError: state.lastError ?? null,
-      });
-      if (current.status === 'cooling' && Date.now() >= current.cooldownUntil) {
-        current.status = 'healthy';
-        current.cooldownUntil = 0;
+      for (const key of Object.keys(current)) {
+        if (key !== 'config' && state[key] !== undefined) current[key] = state[key];
       }
+      // No probe survives object eviction. A restored half-open slot can be reused.
+      current.halfOpen = current.status === 'half-open';
+      pool.refresh(current.id, Date.now());
     }
-    return this.pool;
+    if (!saved) this.persistState();
+    return pool;
   }
 
-  async persistState() {
-    if (!this.pool) return;
-    await Promise.all(
-      this.pool.snapshot().map((state) =>
-        this.kv.put(
-          `${STATE_PREFIX}${state.id}`,
-          JSON.stringify({
-            id: state.id,
-            status: state.status,
-            cooldownUntil: this.pool.get(state.id)?.cooldownUntil ?? 0,
-            failures: state.failures,
-            successes: this.pool.get(state.id)?.successes ?? 0,
-            requests: state.requests,
-            ewmaLatencyMs: state.ewmaLatencyMs,
-            successRate: state.successRate,
-            remainingRequests: state.remainingRequests,
-            remainingTokens: state.remainingTokens,
-            requestsResetAt: this.pool.get(state.id).requestsResetAt,
-            tokensResetAt: this.pool.get(state.id).tokensResetAt,
-            lastError: state.lastError,
-          })
-        )
-      )
-    );
+  persistState() {
+    const accounts = [...this.pool.states.values()].map(({ config, ...runtime }) => runtime);
+    this.store.put(POOL_KEY, { accounts, cursor: this.pool.cursor });
   }
 
   async recordLedger(entry) {

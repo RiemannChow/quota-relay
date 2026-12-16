@@ -6,3 +6,11 @@ compatibility_flags = ["nodejs_compat"]
 [[kv_namespaces]]
 binding = "QUOTA_RELAY_KV"
 id = "1fd0b4ee2de7458a97b90ebf6617e593"
+
+[[durable_objects.bindings]]
+name = "RELAY_GATEWAY"
+class_name = "RelayGateway"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RelayGateway"]
